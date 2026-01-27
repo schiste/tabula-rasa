@@ -1,0 +1,107 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+body {
+  margin: 0;
+  padding: 12px;
+  width: 360px;
+  background: #f7f7f8;
+  color: #1f2933;
+}
+
+header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+h1 {
+  margin: 0;
+  font-size: 16px;
+}
+
+h2 {
+  margin: 0 0 8px 0;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #5f6c77;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}
+
+button {
+  padding: 6px 10px;
+  border: 1px solid #cbd2d9;
+  border-radius: 6px;
+  background: #ffffff;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+button:hover {
+  background: #eef2f5;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.domain-item {
+  background: #ffffff;
+  border: 1px solid #d9e2ec;
+  border-radius: 8px;
+  padding: 8px;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+}
+
+.domain-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.domain-name {
+  font-weight: 600;
+}
+
+.domain-sub {
+  font-size: 11px;
+  color: #52606d;
+}
+
+.pill {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #e4ebf2;
+  font-size: 10px;
+  color: #3e4c59;
+  margin-left: 6px;
+}
+
+.hint {
+  margin: 8px 0 0 0;
+  font-size: 11px;
+  color: #7b8794;
+}
+
+.empty {
+  padding: 10px;
+  background: #ffffff;
+  border: 1px dashed #cbd2d9;
+  border-radius: 8px;
+  color: #7b8794;
+}

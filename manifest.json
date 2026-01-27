@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Tabula Rasa",
+  "version": "0.1.0",
+  "description": "Organize tabs by domain and group, sorted by last access, with fast cleanup controls.",
+  "permissions": ["tabs", "tabGroups"],
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "Tabula Rasa",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  }
+}

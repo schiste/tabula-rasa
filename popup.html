@@ -1,0 +1,27 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tabula Rasa</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Tabula Rasa</h1>
+      <div class="actions">
+        <button id="refresh">Refresh</button>
+        <button id="open-dashboard">Open Dashboard</button>
+      </div>
+    </header>
+
+    <section>
+      <h2>Oldest Domains</h2>
+      <div id="domain-list" class="list"></div>
+      <p class="hint">Showing oldest last-accessed domains across all windows.</p>
+    </section>
+
+    <script src="shared.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>
