@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Tabula Rasa Tests</title>
+    <style>
+      body { font-family: monospace; margin: 2rem; background: #1a1a2e; color: #e0e0e0; }
+      h1 { color: #fff; }
+      .pass { color: #4caf50; }
+      .fail { color: #f44336; font-weight: bold; }
+      .summary { margin-top: 1rem; padding: 1rem; border: 1px solid #333; }
+      pre { margin: 0.2rem 0; }
+    </style>
+  </head>
+  <body>
+    <h1>Tabula Rasa — Unit Tests</h1>
+    <div id="output"></div>
+    <div id="summary" class="summary"></div>
+
+    <!-- Minimal chrome stub so shared.js doesn't throw -->
+    <script>
+      window.chrome = {
+        tabs: { query: (q, cb) => cb([]), group: (o, cb) => cb(0), create: (o, cb) => cb({}), update: (id, o, cb) => cb({}) },
+        tabGroups: { query: (q, cb) => cb([]), update: (id, o, cb) => cb({}) },
+        windows: { create: (o, cb) => cb({ id: 1, tabs: [] }) },
+        storage: { local: { get: (k, cb) => cb({}), set: (k, cb) => cb && cb() }, sync: { get: (k, cb) => cb({}), set: (k, cb) => cb && cb() } },
+        runtime: { sendMessage: (m, cb) => cb && cb({}) }
+      };
+      window.SETTINGS_DEFAULTS = {};
+      function loadSettings() { return Promise.resolve({}); }
+      function saveSettings() {}
+    </script>
+    <script src="shared.js"></script>
+    <script src="tests.js"></script>
+  </body>
+</html>

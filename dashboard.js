@@ -1,20 +1,47 @@
-let currentBuckets = [];
+const FALLBACK_GLOBE_URL = chrome.runtime.getURL("icons/globe.svg");
+const EXTENSION_ORIGIN = chrome.runtime.getURL("");
+
+let currentGroups = [];
+let currentDomains = [];
+let currentTabs = [];
+let allTabs = [];
+let allGroups = [];
+let groupsById = new Map();
+let availableGroups = [];
+let selectedGroupIds = new Set();
+let selectedTabIds = new Set();
+let lastClickedTabId = null;
 let refreshTimer = null;
+let settings = { ...SETTINGS_DEFAULTS };
 
 const bucketList = document.getElementById("bucket-list");
 const scopeSelect = document.getElementById("scope-select");
 const refreshButton = document.getElementById("refresh");
 const searchInput = document.getElementById("search-input");
 const minTabsInput = document.getElementById("min-tabs-input");
+const filterPinnedSelect = document.getElementById("filter-pinned");
+const filterAgeInput = document.getElementById("filter-age-days");
 const collapseToggle = document.getElementById("collapse-toggle");
+const viewModeSelect = document.getElementById("view-mode");
+const sortSelect = document.getElementById("sort-select");
+const groupFilter = document.getElementById("group-filter");
+const groupSummary = document.getElementById("group-summary");
+const groupListEl = document.getElementById("group-list");
+const activeFilters = document.getElementById("active-filters");
+// Session & duplicate elements live in settings.html, not dashboard.html.
+// Kept as null so guarded references remain safe.
+const sessionNameInput = null;
+const saveSessionButton = null;
+const sessionList = null;
+const dupIncludePinnedToggle = null;
+const dupCloseNewestButton = null;
+const dupCloseOldestButton = null;
+const dupList = null;
+const undoToast = document.getElementById("undo-toast");
+const undoText = document.getElementById("undo-text");
+const undoButton = document.getElementById("undo-button");
 
-function tabsQuery(query) {
-  return new Promise((resolve) => chrome.tabs.query(query, resolve));
-}
-
-function tabGroupsQuery(query) {
-  return new Promise((resolve) => chrome.tabGroups.query(query, resolve));
-}
+const STORAGE_KEYS = { sessions: "tabOrganizerSessions" };
 
 function getCurrentWindowId() {
   return new Promise((resolve) => {
@@ -22,71 +49,278 @@ function getCurrentWindowId() {
   });
 }
 
-function saveScope(value) {
-  try {
-    localStorage.setItem("tabOrganizerScope", value);
-  } catch {
-    // ignore storage errors
+function trackAnalytics(key, delta = 1) {
+  if (!chrome.runtime || !chrome.runtime.sendMessage) return;
+  chrome.runtime.sendMessage({ type: "analytics:increment", key, delta });
+}
+
+function suppressAutoRules(tabIds) {
+  if (!chrome.runtime || !chrome.runtime.sendMessage) return;
+  const ids = (tabIds || []).filter(Boolean);
+  if (!ids.length) return;
+  chrome.runtime.sendMessage({ type: "tabs:suppress", tabIds: ids });
+}
+
+function isSafeIconUrl(url) {
+  if (!url) return false;
+  return (
+    url.startsWith("https://") ||
+    url.startsWith("http://") ||
+    url.startsWith("data:") ||
+    url.startsWith("chrome-extension://") ||
+    url.startsWith(EXTENSION_ORIGIN)
+  );
+}
+
+function setImageWithFallback(img, urls, sources) {
+  const queue = [];
+  const labels = [];
+
+  urls.forEach((url, index) => {
+    if (!url) return;
+    queue.push(url);
+    labels.push(sources[index] || "fallback");
+  });
+
+  let currentIndex = 0;
+
+  const tryNext = () => {
+    if (currentIndex >= queue.length) return;
+    img.dataset.faviconSource = labels[currentIndex];
+    img.src = queue[currentIndex];
+    currentIndex += 1;
+  };
+
+  img.addEventListener("error", () => {
+    tryNext();
+  });
+  tryNext();
+}
+
+function updateSetting(key, value) {
+  settings[key] = value;
+  saveSettings({ [key]: value });
+}
+
+function normalizeSettings() {
+  if (!settings.viewMode) {
+    if (settings.groupByGroup && settings.groupByDomain) {
+      settings.viewMode = "group-domain";
+    } else if (settings.groupByGroup) {
+      settings.viewMode = "group";
+    } else if (settings.groupByDomain) {
+      settings.viewMode = "domain";
+    } else {
+      settings.viewMode = "flat";
+    }
+    saveSettings({ viewMode: settings.viewMode });
   }
 }
 
-function saveSearch(value) {
-  try {
-    localStorage.setItem("tabOrganizerSearch", value);
-  } catch {
-    // ignore storage errors
-  }
+function applySettingsToUI() {
+  if (scopeSelect) scopeSelect.value = settings.scope;
+  if (searchInput) searchInput.value = settings.search;
+  if (minTabsInput) minTabsInput.value = String(settings.minTabs);
+  if (collapseToggle) collapseToggle.checked = settings.collapseSubdomains;
+  if (viewModeSelect) viewModeSelect.value = settings.viewMode;
+  if (sortSelect) sortSelect.value = settings.sortMode;
+  if (filterPinnedSelect) filterPinnedSelect.value = settings.filterPinned;
+  if (filterAgeInput) filterAgeInput.value = String(settings.filterAgeDays);
+  if (dupIncludePinnedToggle) dupIncludePinnedToggle.checked = settings.duplicatesIncludePinned;
 }
 
-function saveMinTabs(value) {
-  try {
-    localStorage.setItem("tabOrganizerMinTabs", String(value));
-  } catch {
-    // ignore storage errors
-  }
+function buildAvailableGroups(groups) {
+  const list = groups.map((group) => ({
+    id: group.id,
+    title: group.title || t("untitled_group"),
+    color: group.color || "grey",
+    isSolo: false
+  }));
+
+  list.sort((a, b) => a.title.localeCompare(b.title));
+  list.unshift({
+    id: -1,
+    title: t("solo_tabs"),
+    color: "grey",
+    isSolo: true
+  });
+
+  return list;
 }
 
-function saveCollapseSubdomains(value) {
-  try {
-    localStorage.setItem("tabOrganizerCollapseSubdomains", String(value));
-  } catch {
-    // ignore storage errors
+function ensureGroupSelection() {
+  const availableIds = new Set(availableGroups.map((group) => group.id));
+  const stored = Array.isArray(settings.groupSelection)
+    ? new Set(settings.groupSelection)
+    : null;
+
+  if (!stored || stored.size === 0) {
+    selectedGroupIds = new Set(availableIds);
+    updateSetting("groupSelection", Array.from(selectedGroupIds));
+    return;
   }
+
+  selectedGroupIds = new Set(
+    Array.from(stored).filter((id) => availableIds.has(id))
+  );
+
+  if (selectedGroupIds.size === 0) {
+    selectedGroupIds = new Set(availableIds);
+  }
+
+  updateSetting("groupSelection", Array.from(selectedGroupIds));
 }
 
-function loadScope() {
-  try {
-    return localStorage.getItem("tabOrganizerScope") || "all";
-  } catch {
-    return "all";
-  }
+function updateGroupSummary() {
+  const total = availableGroups.length;
+  const selected = selectedGroupIds.size;
+  groupSummary.textContent =
+    selected === total ? t("groups_all") : t("groups_count", selected, total);
 }
 
-function loadSearch() {
-  try {
-    return localStorage.getItem("tabOrganizerSearch") || "";
-  } catch {
-    return "";
+function renderGroupFilter() {
+  clearElement(groupListEl);
+
+  for (const group of availableGroups) {
+    const label = document.createElement("label");
+    label.className = "dropdown-item";
+    label.dataset.ui = "group-filter-item";
+    label.dataset.groupId = String(group.id);
+
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = selectedGroupIds.has(group.id);
+    input.dataset.ui = "group-filter-checkbox";
+    input.addEventListener("change", () => {
+      if (input.checked) {
+        selectedGroupIds.add(group.id);
+      } else {
+        selectedGroupIds.delete(group.id);
+      }
+      updateSetting("groupSelection", Array.from(selectedGroupIds));
+      updateGroupSummary();
+      rebuildBucketsFromFilters();
+    });
+
+    const text = document.createElement("span");
+    text.textContent = group.title;
+
+    if (!group.isSolo) {
+      const dot = document.createElement("span");
+      dot.className = "group-color-dot";
+      dot.style.background = group.color;
+      label.appendChild(dot);
+    }
+
+    label.appendChild(input);
+    label.appendChild(text);
+    groupListEl.appendChild(label);
   }
+
+  updateGroupSummary();
 }
 
-function loadMinTabs() {
-  try {
-    const raw = localStorage.getItem("tabOrganizerMinTabs");
-    const value = raw ? Number(raw) : 1;
-    return Number.isFinite(value) && value > 0 ? value : 1;
-  } catch {
-    return 1;
-  }
+function getGroupId(tab) {
+  return typeof tab.groupId === "number" ? tab.groupId : -1;
 }
 
-function loadCollapseSubdomains() {
-  try {
-    const raw = localStorage.getItem("tabOrganizerCollapseSubdomains");
-    return raw === null ? true : raw === "true";
-  } catch {
-    return true;
+function getTabCount(item) {
+  if (item.tabsFiltered) return item.tabsFiltered.length;
+  if (item.groupTotalTabs != null) return item.groupTotalTabs;
+  return 0;
+}
+
+function sortByMode(items, mode, getName, getLastAccess) {
+  const list = items.slice();
+  if (mode === "az") {
+    list.sort((a, b) => getName(a).localeCompare(getName(b)));
+    return list;
   }
+  if (mode === "za") {
+    list.sort((a, b) => getName(b).localeCompare(getName(a)));
+    return list;
+  }
+  if (mode === "tabsDesc") {
+    list.sort((a, b) => getTabCount(b) - getTabCount(a));
+    return list;
+  }
+  if (mode === "tabsAsc") {
+    list.sort((a, b) => getTabCount(a) - getTabCount(b));
+    return list;
+  }
+  if (mode === "lastAccessDesc") {
+    list.sort((a, b) => (getLastAccess(b) || 0) - (getLastAccess(a) || 0));
+    return list;
+  }
+  list.sort((a, b) => (getLastAccess(a) || 0) - (getLastAccess(b) || 0));
+  return list;
+}
+
+function sortTabsByMode(tabs, mode) {
+  if (mode === "az" || mode === "za") {
+    const list = tabs.slice().sort((a, b) => {
+      const aTitle = (a.title || "").toLowerCase();
+      const bTitle = (b.title || "").toLowerCase();
+      return aTitle.localeCompare(bTitle);
+    });
+    return mode === "za" ? list.reverse() : list;
+  }
+  if (mode === "lastAccessDesc") {
+    return tabs.slice().sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+  }
+  return tabs.slice().sort((a, b) => (a.lastAccessed || 0) - (b.lastAccessed || 0));
+}
+
+function passesPinnedFilter(tab) {
+  const mode = filterPinnedSelect ? filterPinnedSelect.value : settings.filterPinned;
+  if (mode === "pinned") return !!tab.pinned;
+  if (mode === "unpinned") return !tab.pinned;
+  return true;
+}
+
+function passesAgeFilter(tab) {
+  const days = filterAgeInput ? Number(filterAgeInput.value) || 0 : Number(settings.filterAgeDays) || 0;
+  if (!days) return true;
+  if (!tab.lastAccessed) return true;
+  const cutoff = Date.now() - days * 86400000;
+  return tab.lastAccessed <= cutoff;
+}
+
+function matchesSearch(tab, searchTerm) {
+  if (!searchTerm) return true;
+  const title = (tab.title || "").toLowerCase();
+  const url = (tab.url || tab.pendingUrl || "").toLowerCase();
+  return title.includes(searchTerm) || url.includes(searchTerm);
+}
+
+function truncateText(text, maxLength) {
+  if (!text) return "";
+  if (text.length <= maxLength) return text;
+  return text.slice(0, maxLength - 1) + "\u2026";
+}
+
+function formatTabsWithDetail(count, detail, singularKey, pluralKey) {
+  return t(count === 1 ? singularKey : pluralKey, count, detail);
+}
+
+function rebuildBucketsFromFilters() {
+  const collapseSubdomains = settings.collapseSubdomains;
+  const viewMode = settings.viewMode || "group-domain";
+  const groupByGroup = viewMode === "group-domain" || viewMode === "group";
+  const groupByDomain = viewMode === "group-domain" || viewMode === "domain";
+  const filteredTabs = allTabs.filter((tab) =>
+    selectedGroupIds.has(getGroupId(tab))
+  );
+
+  currentTabs = filteredTabs;
+  currentGroups = groupByGroup
+    ? buildGroupBuckets(filteredTabs, groupsById, { collapseSubdomains })
+    : [];
+  currentDomains = groupByDomain
+    ? buildDomainBuckets(filteredTabs, groupsById, { collapseSubdomains })
+    : [];
+
+  render();
 }
 
 async function loadData() {
@@ -102,149 +336,1095 @@ async function loadData() {
     tabGroupsQuery(windowId ? { windowId } : {})
   ]);
 
-  const groupsById = new Map(groups.map((g) => [g.id, g]));
-  const collapseSubdomains = loadCollapseSubdomains();
-  currentBuckets = buildBuckets(tabs, groupsById, { collapseSubdomains });
+  allTabs = tabs;
+  const liveIds = new Set(tabs.map(t => t.id));
+  for (const id of selectedTabIds) { if (!liveIds.has(id)) selectedTabIds.delete(id); }
+  allGroups = groups;
+  groupsById = new Map(groups.map((g) => [g.id, g]));
+  availableGroups = buildAvailableGroups(groups);
+  ensureGroupSelection();
+  renderGroupFilter();
+  rebuildBucketsFromFilters();
+}
+
+function renderEmpty(searchTerm, minTabs) {
+  const empty = document.createElement("div");
+  empty.className = "empty";
+  empty.dataset.ui = "empty-state";
+  empty.textContent = t("empty_no_match");
+  const hint = document.createElement("div");
+  hint.className = "panel-item-meta";
+  hint.textContent = t("empty_no_match_hint");
+  empty.appendChild(hint);
+  const action = document.createElement("button");
+  action.textContent = t("btn_clear_filters");
+  action.addEventListener("click", clearFilters);
+  empty.appendChild(action);
+  bucketList.appendChild(empty);
+}
+
+function renderActiveFilters() {
+  if (!activeFilters) return;
+  clearElement(activeFilters);
+
+  const chips = [];
+  const search = searchInput ? searchInput.value.trim() : settings.search;
+  const pinned = filterPinnedSelect ? filterPinnedSelect.value : settings.filterPinned;
+  const ageDays = filterAgeInput ? Number(filterAgeInput.value) || 0 : Number(settings.filterAgeDays) || 0;
+  const minTabs = minTabsInput ? Number(minTabsInput.value) || 1 : Number(settings.minTabs) || 1;
+  const scope = scopeSelect ? scopeSelect.value : settings.scope;
+
+  if (search) chips.push({ text: t("filter_search", search), clear: () => { if (searchInput) searchInput.value = ""; updateSetting("search", ""); } });
+  if (pinned && pinned !== "all") chips.push({ text: t("filter_pinned", pinned), clear: () => { if (filterPinnedSelect) filterPinnedSelect.value = "all"; updateSetting("filterPinned", "all"); } });
+  if (ageDays) chips.push({ text: t("filter_age", ageDays), clear: () => { if (filterAgeInput) filterAgeInput.value = "0"; updateSetting("filterAgeDays", 0); } });
+  if (minTabs > 1) chips.push({ text: t("filter_min_tabs", minTabs), clear: () => { if (minTabsInput) minTabsInput.value = "1"; updateSetting("minTabs", 1); } });
+  if (scope === "current") chips.push({ text: t("filter_scope_current"), clear: () => { if (scopeSelect) scopeSelect.value = "all"; updateSetting("scope", "all"); loadData(); return true; } });
+
+  if (!chips.length) return;
+
+  for (const item of chips) {
+    const chip = document.createElement("span");
+    chip.className = "filter-chip";
+
+    const label = document.createElement("span");
+    label.textContent = item.text;
+
+    const dismiss = document.createElement("button");
+    dismiss.className = "filter-chip-dismiss";
+    dismiss.textContent = "\u00d7";
+    dismiss.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const needsReload = item.clear();
+      if (!needsReload) render();
+    });
+
+    chip.appendChild(label);
+    chip.appendChild(dismiss);
+    activeFilters.appendChild(chip);
+  }
+
+}
+
+function clearFilters() {
+  if (searchInput) searchInput.value = "";
+  if (filterPinnedSelect) filterPinnedSelect.value = "all";
+  if (filterAgeInput) filterAgeInput.value = "0";
+  if (minTabsInput) minTabsInput.value = "1";
+  updateSetting("search", "");
+  updateSetting("filterPinned", "all");
+  updateSetting("filterAgeDays", 0);
+  updateSetting("minTabs", 1);
   render();
 }
 
-function render() {
-  bucketList.innerHTML = "";
+function renderTabList(tabs, sortMode, useSortMode) {
+  const tabList = document.createElement("div");
+  tabList.className = "tab-list";
+  tabList.dataset.ui = "tab-list";
 
-  const searchTerm = searchInput.value.trim().toLowerCase();
-  const minTabs = Number(minTabsInput.value) || 1;
+  const template = document.getElementById("tab-row-template");
+  const sortedTabs = useSortMode
+    ? sortTabsByMode(tabs, sortMode)
+    : sortTabsByLastAccessed(tabs);
 
-  const filteredBuckets = currentBuckets.filter((bucket) => {
-    if (bucket.tabs.length < minTabs) return false;
-    if (!searchTerm) return true;
-    if (bucket.domain.toLowerCase().includes(searchTerm)) return true;
-    if (bucket.groupTitle.toLowerCase().includes(searchTerm)) return true;
-    return bucket.tabs.some((tab) => {
-      const title = (tab.title || "").toLowerCase();
-      const url = (tab.url || tab.pendingUrl || "").toLowerCase();
-      return title.includes(searchTerm) || url.includes(searchTerm);
+  for (const tab of sortedTabs) {
+    const row = template.content.firstElementChild.cloneNode(true);
+    row.dataset.tabId = String(tab.id);
+    const titleEl = row.querySelector(".tab-title");
+    const titleTextEl = row.querySelector(".tab-title-text");
+    const faviconEl = row.querySelector(".tab-favicon");
+    const metaEl = row.querySelector(".tab-meta");
+    const focusBtn = row.querySelector(".tab-focus");
+    const closeBtn = row.querySelector(".tab-close");
+
+    row.addEventListener("click", (e) => {
+      if (e.target.closest("button, a")) return;
+      handleTabSelect(e, tab.id);
     });
+
+    titleTextEl.textContent = tab.title || t("untitled");
+    titleEl.dataset.ui = "tab-title";
+
+    const safeTabIcon = isSafeIconUrl(tab.favIconUrl) ? tab.favIconUrl : null;
+    const faviconUrls = safeTabIcon ? [safeTabIcon, FALLBACK_GLOBE_URL] : [FALLBACK_GLOBE_URL];
+    const faviconSources = safeTabIcon ? ["tab", "fallback"] : ["fallback"];
+    faviconEl.referrerPolicy = "no-referrer";
+    faviconEl.loading = "lazy";
+    setImageWithFallback(faviconEl, faviconUrls, faviconSources);
+
+    metaEl.dataset.ui = "tab-meta";
+    clearElement(metaEl);
+    const metaLine = document.createElement("div");
+    metaLine.className = "tab-meta-line";
+
+    const dateSpan = document.createElement("span");
+    dateSpan.textContent = formatDateTime(tab.lastAccessed);
+
+    const urlSpan = document.createElement("span");
+    urlSpan.className = "tab-url";
+    const fullUrl = tab.url || tab.pendingUrl || t("no_url");
+    urlSpan.textContent = truncateText(fullUrl, 100);
+    urlSpan.title = fullUrl;
+
+    metaLine.appendChild(dateSpan);
+    metaLine.appendChild(urlSpan);
+    metaEl.appendChild(metaLine);
+
+    if (tab.pinned) {
+      const pin = document.createElement("span");
+      pin.className = "pinned";
+      pin.textContent = t("pinned_badge");
+      titleEl.appendChild(pin);
+    }
+
+    focusBtn.addEventListener("click", () => focusTab(tab));
+    closeBtn.addEventListener("click", () => closeTab(tab));
+
+    tabList.appendChild(row);
+  }
+
+  return tabList;
+}
+
+function renderSingleTabDomain(domainBucket, tab) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "domain-details domain-single";
+  wrapper.dataset.ui = "domain-section";
+  wrapper.dataset.domain = domainBucket.domain;
+
+  const row = document.createElement("div");
+  row.className = "domain-single-row";
+  row.dataset.tabId = String(tab.id);
+
+  row.addEventListener("click", (e) => {
+    if (e.target.closest("button, a")) return;
+    handleTabSelect(e, tab.id);
   });
 
-  if (!filteredBuckets.length) {
+  const titleLine = document.createElement("div");
+  titleLine.className = "domain-title-line";
+
+  const favicon = document.createElement("img");
+  favicon.className = "domain-favicon";
+  favicon.alt = "";
+  favicon.referrerPolicy = "no-referrer";
+  favicon.loading = "lazy";
+  const safeIcon = isSafeIconUrl(tab.favIconUrl) ? tab.favIconUrl : null;
+  if (safeIcon) {
+    setImageWithFallback(favicon, [safeIcon, FALLBACK_GLOBE_URL], ["tab", "fallback"]);
+  } else {
+    setImageWithFallback(favicon, [FALLBACK_GLOBE_URL], ["fallback"]);
+  }
+
+  const title = document.createElement("strong");
+  title.textContent = tab.title || t("untitled");
+
+  titleLine.appendChild(favicon);
+  titleLine.appendChild(title);
+
+  if (tab.pinned) {
+    const pin = document.createElement("span");
+    pin.className = "pinned";
+    pin.textContent = t("pinned_badge");
+    titleLine.appendChild(pin);
+  }
+
+  const meta = document.createElement("div");
+  meta.className = "bucket-meta";
+  const fullUrl = tab.url || tab.pendingUrl || t("no_url");
+  const urlSpan = document.createElement("span");
+  urlSpan.className = "tab-url";
+  urlSpan.textContent = truncateText(fullUrl, 100);
+  urlSpan.title = fullUrl;
+  const dateSpan = document.createElement("span");
+  dateSpan.textContent = t("last_accessed", formatDateTime(tab.lastAccessed || domainBucket.lastAccessedMax));
+  meta.appendChild(dateSpan);
+  meta.appendChild(urlSpan);
+
+  const header = document.createElement("div");
+  header.className = "bucket-title";
+  header.appendChild(titleLine);
+  header.appendChild(meta);
+
+  const actions = document.createElement("div");
+  actions.className = "bucket-actions";
+
+  const focusBtn = document.createElement("button");
+  focusBtn.textContent = t("btn_focus");
+  focusBtn.setAttribute("data-tooltip", t("tooltip_focus_tab"));
+  focusBtn.addEventListener("click", () => focusTab(tab));
+
+  const closeBtn = document.createElement("button");
+  closeBtn.textContent = t("btn_close");
+  closeBtn.className = "btn-danger";
+  closeBtn.setAttribute("data-tooltip", t("tooltip_close_tab"));
+  closeBtn.addEventListener("click", () => closeTab(tab));
+
+  actions.appendChild(focusBtn);
+  actions.appendChild(closeBtn);
+
+  row.appendChild(header);
+  row.appendChild(actions);
+  wrapper.appendChild(row);
+  return wrapper;
+}
+
+function renderDomainSection(domainBucket, tabsFiltered, sortMode) {
+  if (tabsFiltered.length === 1) {
+    return renderSingleTabDomain(domainBucket, tabsFiltered[0]);
+  }
+
+  const domainDetails = document.createElement("details");
+  domainDetails.className = "domain-details";
+  domainDetails.open = true;
+  domainDetails.dataset.ui = "domain-section";
+  domainDetails.dataset.domain = domainBucket.domain;
+
+  const domainSummary = document.createElement("summary");
+  domainSummary.dataset.ui = "domain-summary";
+
+  const domainHeader = document.createElement("div");
+  domainHeader.className = "bucket-title";
+
+  const domainTitleLine = document.createElement("div");
+  domainTitleLine.className = "domain-title-line";
+
+  const domainFavicon = document.createElement("img");
+  domainFavicon.className = "domain-favicon";
+  domainFavicon.alt = "";
+
+  const domainTitle = document.createElement("strong");
+  domainTitle.textContent = domainBucket.domain;
+
+  const domainFaviconUrl =
+    tabsFiltered.find((tab) => isSafeIconUrl(tab.favIconUrl))?.favIconUrl || null;
+  domainFavicon.referrerPolicy = "no-referrer";
+  domainFavicon.loading = "lazy";
+
+  if (domainFaviconUrl) {
+    setImageWithFallback(domainFavicon, [domainFaviconUrl, FALLBACK_GLOBE_URL], ["tab", "fallback"]);
+  } else {
+    setImageWithFallback(domainFavicon, [FALLBACK_GLOBE_URL], ["fallback"]);
+  }
+
+  const domainTriangle = document.createElement("span");
+  domainTriangle.className = "collapse-toggle domain-collapse";
+  domainTitleLine.appendChild(domainTriangle);
+  domainTitleLine.appendChild(domainFavicon);
+  domainTitleLine.appendChild(domainTitle);
+
+  const domainBadges = document.createElement("div");
+  domainBadges.className = "badges";
+
+  const domainCount = document.createElement("span");
+  domainCount.className = "badge";
+  domainCount.textContent = tabsFiltered.length === 1 ? t("tab_count", tabsFiltered.length) : t("tabs_count", tabsFiltered.length);
+  domainBadges.appendChild(domainCount);
+
+  const domainPinned = tabsFiltered.filter((tab) => tab.pinned).length;
+  if (domainPinned) {
+    const pinBadge = document.createElement("span");
+    pinBadge.className = "badge";
+    pinBadge.textContent = t("pinned_count", domainPinned);
+    domainBadges.appendChild(pinBadge);
+  }
+
+  const domainMeta = document.createElement("div");
+  domainMeta.className = "bucket-meta";
+  const domainLastAccessed = tabsFiltered.reduce(
+    (max, tab) => Math.max(max, tab.lastAccessed || 0), 0
+  );
+  domainMeta.textContent = t("last_accessed", formatDateTime(domainLastAccessed || domainBucket.lastAccessedMax));
+
+  domainHeader.appendChild(domainTitleLine);
+  domainHeader.appendChild(domainBadges);
+  domainHeader.appendChild(domainMeta);
+
+  const domainActions = document.createElement("div");
+  domainActions.className = "bucket-actions";
+
+  const closeDomain = document.createElement("button");
+  closeDomain.textContent = t("btn_close_domain");
+  closeDomain.className = "btn-danger";
+  closeDomain.setAttribute("data-tooltip", t("tooltip_close_domain"));
+  let confirmPending = false;
+  let confirmTimer = null;
+  closeDomain.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (confirmPending) {
+      clearTimeout(confirmTimer);
+      closeTabs(tabsFiltered);
+      return;
+    }
+    confirmPending = true;
+    closeDomain.textContent = t("btn_close_domain_confirm");
+    closeDomain.classList.add("btn-confirm");
+    confirmTimer = setTimeout(() => {
+      confirmPending = false;
+      closeDomain.textContent = t("btn_close_domain");
+      closeDomain.classList.remove("btn-confirm");
+    }, 3000);
+  });
+
+  domainActions.appendChild(closeDomain);
+
+  const domainTabIds = tabsFiltered.map((tab) => tab.id);
+  domainSummary.addEventListener("click", (e) => {
+    e.preventDefault();
+    if (e.target.closest(".collapse-toggle")) {
+      domainDetails.open = !domainDetails.open;
+      return;
+    }
+    if (e.target.closest("button")) return;
+    handleBucketSelect(domainTabIds);
+  });
+
+  domainSummary.appendChild(domainHeader);
+  domainSummary.appendChild(domainActions);
+  domainDetails.appendChild(domainSummary);
+  domainDetails.appendChild(renderTabList(tabsFiltered, sortMode, true));
+
+  return domainDetails;
+}
+
+function renderGroupSection(group, domainsFiltered, sortMode) {
+  const details = document.createElement("details");
+  details.className = "group-details";
+  details.open = true;
+  details.dataset.groupId = String(group.groupId);
+
+  const summary = document.createElement("summary");
+  const titleWrap = document.createElement("div");
+  titleWrap.className = "bucket-title";
+
+  const titleLine = document.createElement("div");
+  titleLine.className = "group-title";
+
+  const titleDot = document.createElement("span");
+  titleDot.className = "group-color collapse-toggle";
+  titleDot.style.color = group.groupColor;
+
+  const titleText = document.createElement("strong");
+  titleText.textContent = group.groupTitle;
+
+  const badges = document.createElement("div");
+  badges.className = "badges";
+
+  const groupBadge = document.createElement("span");
+  groupBadge.className = "badge";
+  groupBadge.textContent = domainsFiltered.length === 1 ? t("domain_count", domainsFiltered.length) : t("domains_count", domainsFiltered.length);
+  badges.appendChild(groupBadge);
+
+  const countBadge = document.createElement("span");
+  countBadge.className = "badge";
+  countBadge.textContent = group.groupTotalTabs === 1 ? t("tab_count", group.groupTotalTabs) : t("tabs_count", group.groupTotalTabs);
+  badges.appendChild(countBadge);
+
+  const pinnedCount = domainsFiltered.reduce((sum, db) => sum + db.tabsFiltered.filter((t) => t.pinned).length, 0);
+  if (pinnedCount) {
+    const pinBadge = document.createElement("span");
+    pinBadge.className = "badge";
+    pinBadge.textContent = t("pinned_count", pinnedCount);
+    badges.appendChild(pinBadge);
+  }
+
+  const meta = document.createElement("div");
+  meta.className = "bucket-meta";
+  meta.textContent = t("last_accessed", formatDateTime(group.groupLastAccessedMax || group.lastAccessedMax));
+
+  titleLine.appendChild(titleDot);
+  titleLine.appendChild(titleText);
+  titleWrap.appendChild(titleLine);
+  titleWrap.appendChild(badges);
+  titleWrap.appendChild(meta);
+
+  const actions = document.createElement("div");
+  actions.className = "group-actions";
+
+  const closeGroup = document.createElement("button");
+  closeGroup.textContent = t("btn_close_group");
+  closeGroup.className = "btn-danger";
+  closeGroup.setAttribute("data-tooltip", t("tooltip_close_group"));
+  closeGroup.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    closeTabs(domainsFiltered.flatMap((db) => db.tabsFiltered));
+  });
+  actions.appendChild(closeGroup);
+
+  const groupAllTabs = domainsFiltered.flatMap((db) => db.tabsFiltered);
+  const groupTabIds = groupAllTabs.map((tab) => tab.id);
+
+  const windowIds = new Set(groupAllTabs.map((tab) => tab.windowId));
+  if (windowIds.size > 1) {
+    const winBadge = document.createElement("span");
+    winBadge.className = "badge";
+    winBadge.textContent = t("windows_count", windowIds.size);
+    badges.appendChild(winBadge);
+  }
+
+  summary.addEventListener("click", (e) => {
+    e.preventDefault();
+    if (e.target.closest(".collapse-toggle")) {
+      details.open = !details.open;
+      return;
+    }
+    if (e.target.closest("button")) return;
+    handleBucketSelect(groupTabIds);
+  });
+
+  summary.appendChild(titleWrap);
+  summary.appendChild(actions);
+  details.appendChild(summary);
+
+  for (const domainBucket of domainsFiltered) {
+    details.appendChild(renderDomainSection(domainBucket, domainBucket.tabsFiltered, sortMode));
+  }
+
+  bucketList.appendChild(details);
+}
+
+function renderGroupOnlySection(group, tabsFiltered, sortMode) {
+  const details = document.createElement("details");
+  details.className = "group-details";
+  details.open = true;
+  details.dataset.groupId = String(group.groupId);
+
+  const summary = document.createElement("summary");
+  const titleWrap = document.createElement("div");
+  titleWrap.className = "bucket-title";
+
+  const titleLine = document.createElement("div");
+  titleLine.className = "group-title";
+
+  const titleDot = document.createElement("span");
+  titleDot.className = "group-color collapse-toggle";
+  titleDot.style.color = group.groupColor;
+
+  const titleText = document.createElement("strong");
+  titleText.textContent = group.groupTitle;
+
+  const badges = document.createElement("div");
+  badges.className = "badges";
+
+  const countBadge = document.createElement("span");
+  countBadge.className = "badge";
+  countBadge.textContent = tabsFiltered.length === 1 ? t("tab_count", tabsFiltered.length) : t("tabs_count", tabsFiltered.length);
+  badges.appendChild(countBadge);
+
+  const pinnedCount = tabsFiltered.filter((tab) => tab.pinned).length;
+  if (pinnedCount) {
+    const pinBadge = document.createElement("span");
+    pinBadge.className = "badge";
+    pinBadge.textContent = t("pinned_count", pinnedCount);
+    badges.appendChild(pinBadge);
+  }
+
+  const meta = document.createElement("div");
+  meta.className = "bucket-meta";
+  const groupLastAccessed = tabsFiltered.reduce((max, tab) => Math.max(max, tab.lastAccessed || 0), 0);
+  meta.textContent = t("last_accessed", formatDateTime(groupLastAccessed || group.lastAccessedMax));
+
+  titleLine.appendChild(titleDot);
+  titleLine.appendChild(titleText);
+  titleWrap.appendChild(titleLine);
+  titleWrap.appendChild(badges);
+  titleWrap.appendChild(meta);
+
+  const actions = document.createElement("div");
+  actions.className = "group-actions";
+
+  const closeGroup = document.createElement("button");
+  closeGroup.textContent = t("btn_close_group");
+  closeGroup.className = "btn-danger";
+  closeGroup.setAttribute("data-tooltip", t("tooltip_close_group"));
+  closeGroup.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    closeTabs(tabsFiltered);
+  });
+  actions.appendChild(closeGroup);
+
+  const groupOnlyTabIds = tabsFiltered.map((tab) => tab.id);
+
+  const windowIds = new Set(tabsFiltered.map((tab) => tab.windowId));
+  if (windowIds.size > 1) {
+    const winBadge = document.createElement("span");
+    winBadge.className = "badge";
+    winBadge.textContent = t("windows_count", windowIds.size);
+    badges.appendChild(winBadge);
+  }
+
+  summary.addEventListener("click", (e) => {
+    e.preventDefault();
+    if (e.target.closest(".collapse-toggle")) {
+      details.open = !details.open;
+      return;
+    }
+    if (e.target.closest("button")) return;
+    handleBucketSelect(groupOnlyTabIds);
+  });
+
+  summary.appendChild(titleWrap);
+  summary.appendChild(actions);
+  details.appendChild(summary);
+  details.appendChild(renderTabList(tabsFiltered, sortMode, true));
+
+  bucketList.appendChild(details);
+}
+
+function renderDomainOnlySection(domainBucket, tabsFiltered, sortMode) {
+  bucketList.appendChild(renderDomainSection(domainBucket, tabsFiltered, sortMode));
+}
+
+function renderFlatTabs(tabs, sortMode) {
+  const list = renderTabList(tabs, sortMode, true);
+  list.dataset.ui = "flat-list";
+  bucketList.appendChild(list);
+}
+
+function buildDuplicateGroupsLocal(tabs) {
+  const map = new Map();
+  const mode = settings.duplicatesMatchMode || "ignoreTracking";
+  for (const tab of tabs) {
+    const key = normalizeUrl(tab.url || tab.pendingUrl, mode);
+    if (!key) continue;
+    if (!map.has(key)) {
+      map.set(key, { key, tabs: [] });
+    }
+    map.get(key).tabs.push(tab);
+  }
+  return Array.from(map.values()).filter((group) => group.tabs.length > 1);
+}
+
+function renderDuplicates() {
+  if (!dupList) return;
+  clearElement(dupList);
+
+  const searchTerm = searchInput.value.trim().toLowerCase();
+  const tabsForDuplicates = currentTabs
+    .filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab))
+    .filter((tab) => matchesSearch(tab, searchTerm));
+
+  const groups = buildDuplicateGroupsLocal(tabsForDuplicates);
+
+  if (!groups.length) {
     const empty = document.createElement("div");
-    empty.className = "empty";
-    empty.textContent = "No tabs match this filter.";
-    bucketList.appendChild(empty);
+    empty.className = "panel-item";
+    empty.textContent = t("empty_no_duplicates");
+    dupList.appendChild(empty);
     return;
   }
 
-  for (const bucket of filteredBuckets) {
-    const details = document.createElement("details");
+  for (const group of groups) {
+    const item = document.createElement("div");
+    item.className = "panel-item";
 
-    const summary = document.createElement("summary");
-
-    const titleWrap = document.createElement("div");
-    titleWrap.className = "bucket-title";
-
-    const title = document.createElement("strong");
-    title.textContent = bucket.domain;
-
-    const badges = document.createElement("div");
-    badges.className = "badges";
-
-    const groupBadge = document.createElement("span");
-    groupBadge.className = "badge";
-    const colorDot = document.createElement("span");
-    colorDot.className = "group-color";
-    colorDot.style.background = bucket.groupColor;
-    groupBadge.appendChild(colorDot);
-    groupBadge.appendChild(document.createTextNode(bucket.groupTitle));
-    badges.appendChild(groupBadge);
-
-    const countBadge = document.createElement("span");
-    countBadge.className = "badge";
-    countBadge.textContent = `${bucket.tabs.length} tab${bucket.tabs.length === 1 ? "" : "s"}`;
-    badges.appendChild(countBadge);
-
-    const pinnedCount = bucket.tabs.filter((t) => t.pinned).length;
-    if (pinnedCount) {
-      const pinBadge = document.createElement("span");
-      pinBadge.className = "badge";
-      pinBadge.textContent = `${pinnedCount} pinned`;
-      badges.appendChild(pinBadge);
-    }
-
-    const meta = document.createElement("div");
-    meta.className = "bucket-meta";
-    meta.textContent = `Last accessed: ${formatDateTime(bucket.lastAccessedMax)}`;
-
-    titleWrap.appendChild(title);
-    titleWrap.appendChild(badges);
-    titleWrap.appendChild(meta);
+    const metaDiv = document.createElement("div");
+    const domain = getDomainFromUrl(group.key, { collapseSubdomains: false });
+    const count = group.tabs.length;
+    const title = document.createElement("div");
+    title.textContent = domain;
+    const subtitle = document.createElement("div");
+    subtitle.className = "panel-item-meta";
+    subtitle.textContent = formatTabsWithDetail(count, group.key, "tab_with_url", "tabs_with_url");
+    metaDiv.appendChild(title);
+    metaDiv.appendChild(subtitle);
 
     const actions = document.createElement("div");
-    actions.className = "bucket-actions";
+    actions.className = "tab-actions";
 
-    const closeAll = document.createElement("button");
-    closeAll.textContent = "Close domain";
-    closeAll.addEventListener("click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      closeBucket(bucket);
-    });
+    const closeNewest = document.createElement("button");
+    closeNewest.textContent = t("btn_keep_newest");
+    closeNewest.className = "btn-danger";
+    closeNewest.addEventListener("click", () => closeDuplicateGroup(group, true));
 
-    actions.appendChild(closeAll);
+    const closeOldest = document.createElement("button");
+    closeOldest.textContent = t("btn_keep_oldest");
+    closeOldest.className = "btn-danger";
+    closeOldest.addEventListener("click", () => closeDuplicateGroup(group, false));
 
-    summary.appendChild(titleWrap);
-    summary.appendChild(actions);
+    actions.appendChild(closeNewest);
+    actions.appendChild(closeOldest);
 
-    details.appendChild(summary);
-
-    const tabList = document.createElement("div");
-    tabList.className = "tab-list";
-
-    const sortedTabs = sortTabsByLastAccessed(bucket.tabs);
-    const template = document.getElementById("tab-row-template");
-
-    for (const tab of sortedTabs) {
-      const row = template.content.firstElementChild.cloneNode(true);
-      const titleEl = row.querySelector(".tab-title");
-      const metaEl = row.querySelector(".tab-meta");
-      const focusBtn = row.querySelector(".tab-focus");
-      const closeBtn = row.querySelector(".tab-close");
-
-      titleEl.textContent = tab.title || "(untitled)";
-      titleEl.addEventListener("click", () => focusTab(tab));
-
-      const parts = [
-        formatDateTime(tab.lastAccessed),
-        tab.url || tab.pendingUrl || "(no url)"
-      ];
-      metaEl.textContent = parts.join(" | ");
-
-      if (tab.pinned) {
-        const pin = document.createElement("span");
-        pin.className = "pinned";
-        pin.textContent = "PINNED";
-        titleEl.appendChild(pin);
-      }
-
-      focusBtn.addEventListener("click", () => focusTab(tab));
-      closeBtn.addEventListener("click", () => closeTab(tab));
-
-      tabList.appendChild(row);
-    }
-
-    details.appendChild(tabList);
-    bucketList.appendChild(details);
+    item.appendChild(metaDiv);
+    item.appendChild(actions);
+    dupList.appendChild(item);
   }
 }
 
-function closeBucket(bucket) {
-  const ids = bucket.tabs.map((t) => t.id).filter(Boolean);
+function closeDuplicateGroup(group, keepNewest) {
+  const includePinned = dupIncludePinnedToggle.checked;
+  const sorted = group.tabs.slice().sort((a, b) => (a.lastAccessed || 0) - (b.lastAccessed || 0));
+  const keep = keepNewest ? sorted[sorted.length - 1] : sorted[0];
+  const toClose = sorted.filter((tab) => tab !== keep);
+  const filteredClose = includePinned ? toClose : toClose.filter((tab) => !tab.pinned);
+  if (!filteredClose.length) return;
+  closeTabs(filteredClose);
+  showUndoToast(filteredClose.length === 1 ? t("closed_dup_tabs", filteredClose.length) : t("closed_dup_tabs_plural", filteredClose.length));
+}
+
+function closeAllDuplicates(keepNewest) {
+  const includePinned = dupIncludePinnedToggle.checked;
+  const searchTerm = searchInput.value.trim().toLowerCase();
+  const tabsForDuplicates = currentTabs
+    .filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab))
+    .filter((tab) => matchesSearch(tab, searchTerm));
+
+  const groups = buildDuplicateGroupsLocal(tabsForDuplicates);
+  const toClose = [];
+
+  for (const group of groups) {
+    const sorted = group.tabs.slice().sort((a, b) => (a.lastAccessed || 0) - (b.lastAccessed || 0));
+    const keep = keepNewest ? sorted[sorted.length - 1] : sorted[0];
+    for (const tab of sorted) {
+      if (tab === keep) continue;
+      if (!includePinned && tab.pinned) continue;
+      toClose.push(tab);
+    }
+  }
+
+  if (!toClose.length) return;
+  closeTabs(toClose);
+  showUndoToast(toClose.length === 1 ? t("closed_dup_tabs", toClose.length) : t("closed_dup_tabs_plural", toClose.length));
+}
+
+async function loadSessions() {
+  const sessions = await getLocal(STORAGE_KEYS.sessions, []);
+  renderSessions(Array.isArray(sessions) ? sessions : []);
+}
+
+function renderSessions(sessions) {
+  if (!sessionList) return;
+  clearElement(sessionList);
+  if (!sessions.length) {
+    const empty = document.createElement("div");
+    empty.className = "panel-item";
+    empty.textContent = t("empty_no_sessions");
+    sessionList.appendChild(empty);
+    return;
+  }
+
+  const sorted = sessions.slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  for (const session of sorted) {
+    const item = document.createElement("div");
+    item.className = "panel-item";
+
+    const metaDiv = document.createElement("div");
+    const title = session.name || t("untitled");
+    const count = session.tabs ? session.tabs.length : 0;
+    const created = formatDateTime(session.createdAt);
+    const titleEl = document.createElement("div");
+    titleEl.textContent = title;
+    const subtitle = document.createElement("div");
+    subtitle.className = "panel-item-meta";
+    subtitle.textContent = formatTabsWithDetail(count, created, "tab_with_date", "tabs_with_date");
+    metaDiv.appendChild(titleEl);
+    metaDiv.appendChild(subtitle);
+
+    const actions = document.createElement("div");
+    actions.className = "tab-actions";
+
+    const restoreBtn = document.createElement("button");
+    restoreBtn.textContent = t("btn_restore");
+    restoreBtn.addEventListener("click", () => restoreSession(session));
+
+    const deleteBtn = document.createElement("button");
+    deleteBtn.textContent = t("btn_delete");
+    deleteBtn.addEventListener("click", () => deleteSession(session.id));
+
+    actions.appendChild(restoreBtn);
+    actions.appendChild(deleteBtn);
+    item.appendChild(metaDiv);
+    item.appendChild(actions);
+    sessionList.appendChild(item);
+  }
+}
+
+async function saveSession() {
+  if (!sessionNameInput) return;
+  const name = sessionNameInput.value.trim();
+  const sessionName = name || t("session_default_name", new Date().toLocaleString());
+
+  const groupsMeta = {};
+  for (const group of allGroups) {
+    groupsMeta[String(group.id)] = {
+      title: group.title || t("untitled_group"),
+      color: group.color || "grey"
+    };
+  }
+
+  const tabsSorted = currentTabs.slice().sort((a, b) => {
+    if (a.windowId !== b.windowId) return a.windowId - b.windowId;
+    return (a.index || 0) - (b.index || 0);
+  });
+
+  const tabs = tabsSorted.map((tab) => ({
+    url: tab.url || tab.pendingUrl || "",
+    title: tab.title || "",
+    pinned: !!tab.pinned,
+    groupId: typeof tab.groupId === "number" ? tab.groupId : -1,
+    windowId: tab.windowId,
+    active: !!tab.active
+  }));
+
+  const session = {
+    id: String(Date.now()),
+    name: sessionName,
+    createdAt: Date.now(),
+    tabs,
+    groups: groupsMeta
+  };
+
+  const sessions = await getLocal(STORAGE_KEYS.sessions, []);
+  const nextSessions = [session, ...(Array.isArray(sessions) ? sessions : [])];
+  await setLocal(STORAGE_KEYS.sessions, nextSessions);
+  sessionNameInput.value = "";
+  renderSessions(nextSessions);
+  trackAnalytics("sessionsSaved", tabs.length);
+}
+
+async function restoreSession(session) {
+  if (!session || !Array.isArray(session.tabs) || session.tabs.length === 0) return;
+
+  const tabs = session.tabs.filter((tab) => tab.url);
+  if (!tabs.length) return;
+
+  const first = tabs[0];
+  const win = await createWindow({ url: first.url, focused: true });
+  const windowId = win.id;
+  const createdTabs = [];
+
+  if (win.tabs && win.tabs[0]) {
+    const firstTab = win.tabs[0];
+    if (first.pinned) {
+      try { await updateTab(firstTab.id, { pinned: true }); } catch (err) { log("session:pin-error", err); }
+    }
+    createdTabs.push({ tab: firstTab, data: first });
+    suppressAutoRules([firstTab.id]);
+  }
+
+  for (let i = 1; i < tabs.length; i += 1) {
+    const data = tabs[i];
+    try {
+      const created = await createTab({
+        windowId,
+        url: data.url,
+        pinned: !!data.pinned,
+        active: false
+      });
+      createdTabs.push({ tab: created, data });
+      suppressAutoRules([created.id]);
+    } catch (error) {
+      log("session:tab-create-failed", { url: data.url, error });
+    }
+  }
+
+  const groupMap = new Map();
+  for (const item of createdTabs) {
+    const gid = typeof item.data.groupId === "number" ? item.data.groupId : -1;
+    if (gid < 0) continue;
+    const groupInfo = session.groups ? session.groups[String(gid)] : null;
+    const key = groupInfo ? groupInfo.title + "::" + groupInfo.color : String(gid);
+    if (!groupMap.has(key)) {
+      groupMap.set(key, {
+        tabIds: [],
+        title: groupInfo ? groupInfo.title : t("default_group_title"),
+        color: groupInfo ? groupInfo.color : "grey"
+      });
+    }
+    groupMap.get(key).tabIds.push(item.tab.id);
+  }
+
+  for (const group of groupMap.values()) {
+    if (!group.tabIds.length) continue;
+    try {
+      const gid = await groupTabIds({ tabIds: group.tabIds });
+      await updateGroup(gid, { title: group.title, color: group.color });
+    } catch (err) {
+      log("session:group-error", err);
+    }
+  }
+
+  const activeItem = createdTabs.find((item) => item.data.active);
+  if (activeItem) {
+    try { await updateTab(activeItem.tab.id, { active: true }); } catch (err) { log("session:activate-error", err); }
+  }
+
+  trackAnalytics("sessionsRestored", createdTabs.length);
+}
+
+async function deleteSession(sessionId) {
+  const sessions = await getLocal(STORAGE_KEYS.sessions, []);
+  const nextSessions = (Array.isArray(sessions) ? sessions : []).filter(
+    (session) => session.id !== sessionId
+  );
+  await setLocal(STORAGE_KEYS.sessions, nextSessions);
+  renderSessions(nextSessions);
+}
+
+let undoTimer = null;
+function showUndoToast(message) {
+  if (!undoText || !undoToast) return;
+  undoText.textContent = message;
+  undoToast.hidden = false;
+  if (undoTimer) clearTimeout(undoTimer);
+  undoTimer = setTimeout(() => {
+    undoToast.hidden = true;
+    undoTimer = null;
+  }, 8000);
+}
+
+function render() {
+  clearElement(bucketList);
+
+  const searchTerm = searchInput ? searchInput.value.trim().toLowerCase() : settings.search.toLowerCase();
+  const minTabsRaw = minTabsInput ? Number(minTabsInput.value) || 1 : Number(settings.minTabs) || 1;
+  const viewMode = viewModeSelect ? viewModeSelect.value : settings.viewMode;
+  const groupByGroup = viewMode === "group-domain" || viewMode === "group";
+  const groupByDomain = viewMode === "group-domain" || viewMode === "domain";
+  const sortMode = sortSelect ? sortSelect.value : settings.sortMode;
+  const minTabs = groupByGroup || groupByDomain ? minTabsRaw : 1;
+  renderActiveFilters();
+
+  if (groupByGroup && groupByDomain) {
+    const filteredGroups = [];
+
+    for (const group of currentGroups) {
+      const groupMatch = searchTerm ? group.groupTitle.toLowerCase().includes(searchTerm) : true;
+      const domainsFiltered = [];
+
+      for (const domainBucket of group.domains) {
+        const domainMatch = searchTerm ? domainBucket.domain.toLowerCase().includes(searchTerm) : true;
+        const baseTabs = domainBucket.tabs.filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab));
+        let tabsFiltered = baseTabs;
+
+        if (searchTerm && !groupMatch && !domainMatch) {
+          tabsFiltered = baseTabs.filter((tab) => matchesSearch(tab, searchTerm));
+        }
+
+        if (tabsFiltered.length < minTabs) continue;
+        if (searchTerm && !groupMatch && !domainMatch && tabsFiltered.length === 0) continue;
+
+        const domainLastAccessedMax = tabsFiltered.reduce((max, tab) => Math.max(max, tab.lastAccessed || 0), 0);
+        domainsFiltered.push({ ...domainBucket, tabsFiltered, domainLastAccessedMax });
+      }
+
+      if (!domainsFiltered.length) continue;
+
+      const groupTotalTabs = domainsFiltered.reduce((sum, db) => sum + db.tabsFiltered.length, 0);
+      const groupLastAccessedMax = domainsFiltered.reduce((max, db) => Math.max(max, db.domainLastAccessedMax || 0), 0);
+      const sortedDomains = sortByMode(domainsFiltered, sortMode, (i) => i.domain, (i) => i.domainLastAccessedMax || i.lastAccessedMax);
+
+      filteredGroups.push({ ...group, domainsFiltered: sortedDomains, groupTotalTabs, groupLastAccessedMax });
+    }
+
+    const sortedGroups = sortByMode(filteredGroups, sortMode, (i) => i.groupTitle, (i) => i.groupLastAccessedMax || i.lastAccessedMax);
+
+    if (!sortedGroups.length) { renderEmpty(searchTerm, minTabs); syncSelectionUI(); return; }
+    for (const group of sortedGroups) renderGroupSection(group, group.domainsFiltered, sortMode);
+    syncSelectionUI();
+    return;
+  }
+
+  if (groupByGroup && !groupByDomain) {
+    const filteredGroups = [];
+
+    for (const group of currentGroups) {
+      const groupMatch = searchTerm ? group.groupTitle.toLowerCase().includes(searchTerm) : true;
+      const baseTabs = group.tabs.filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab));
+      let tabsFiltered = baseTabs;
+
+      if (searchTerm && !groupMatch) {
+        tabsFiltered = baseTabs.filter((tab) => matchesSearch(tab, searchTerm));
+      }
+
+      if (tabsFiltered.length < minTabs) continue;
+
+      const groupLastAccessedMax = tabsFiltered.reduce((max, tab) => Math.max(max, tab.lastAccessed || 0), 0);
+      filteredGroups.push({ ...group, tabsFiltered, groupTotalTabs: tabsFiltered.length, groupLastAccessedMax });
+    }
+
+    const sortedGroups = sortByMode(filteredGroups, sortMode, (i) => i.groupTitle, (i) => i.groupLastAccessedMax || i.lastAccessedMax);
+
+    if (!sortedGroups.length) { renderEmpty(searchTerm, minTabs); syncSelectionUI(); return; }
+    for (const group of sortedGroups) renderGroupOnlySection(group, group.tabsFiltered, sortMode);
+    syncSelectionUI();
+    return;
+  }
+
+  if (!groupByGroup && groupByDomain) {
+    const filteredDomains = [];
+
+    for (const domainBucket of currentDomains) {
+      const domainMatch = searchTerm ? domainBucket.domain.toLowerCase().includes(searchTerm) : true;
+      const baseTabs = domainBucket.tabs.filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab));
+      let tabsFiltered = baseTabs;
+
+      if (searchTerm && !domainMatch) {
+        tabsFiltered = baseTabs.filter((tab) => matchesSearch(tab, searchTerm));
+      }
+
+      if (tabsFiltered.length < minTabs) continue;
+
+      const domainLastAccessedMax = tabsFiltered.reduce((max, tab) => Math.max(max, tab.lastAccessed || 0), 0);
+      filteredDomains.push({ ...domainBucket, tabsFiltered, domainLastAccessedMax });
+    }
+
+    const sortedDomains = sortByMode(filteredDomains, sortMode, (i) => i.domain, (i) => i.domainLastAccessedMax || i.lastAccessedMax);
+
+    if (!sortedDomains.length) { renderEmpty(searchTerm, minTabs); syncSelectionUI(); return; }
+    for (const domainBucket of sortedDomains) renderDomainOnlySection(domainBucket, domainBucket.tabsFiltered, sortMode);
+    syncSelectionUI();
+    return;
+  }
+
+  const tabsFiltered = currentTabs
+    .filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab))
+    .filter((tab) => matchesSearch(tab, searchTerm));
+
+  if (!tabsFiltered.length) { renderEmpty(searchTerm, minTabs); syncSelectionUI(); return; }
+  renderFlatTabs(tabsFiltered, sortMode);
+  syncSelectionUI();
+}
+
+/* ── Multi-select & Bulk Actions ── */
+
+function handleTabSelect(e, tabId) {
+  if (e.shiftKey && lastClickedTabId !== null) {
+    const allRows = [...bucketList.querySelectorAll("[data-tab-id]")];
+    const ids = allRows.map(r => Number(r.dataset.tabId));
+    const a = ids.indexOf(lastClickedTabId);
+    const b = ids.indexOf(tabId);
+    if (a !== -1 && b !== -1) {
+      const [start, end] = a < b ? [a, b] : [b, a];
+      for (let i = start; i <= end; i++) selectedTabIds.add(ids[i]);
+    }
+  } else {
+    if (selectedTabIds.has(tabId)) selectedTabIds.delete(tabId);
+    else selectedTabIds.add(tabId);
+  }
+  lastClickedTabId = tabId;
+  syncSelectionUI();
+}
+
+function handleBucketSelect(tabIds) {
+  const allSelected = tabIds.every(id => selectedTabIds.has(id));
+  for (const id of tabIds) {
+    if (allSelected) selectedTabIds.delete(id);
+    else selectedTabIds.add(id);
+  }
+  syncSelectionUI();
+}
+
+function syncSelectionUI() {
+  bucketList.querySelectorAll("[data-tab-id]").forEach(row => {
+    const id = Number(row.dataset.tabId);
+    row.classList.toggle("selected", selectedTabIds.has(id));
+  });
+  updateBulkBar();
+  if (selectAllBtn) {
+    const allRows = bucketList.querySelectorAll("[data-tab-id]");
+    const allSelected = allRows.length > 0 && selectedTabIds.size >= allRows.length;
+    selectAllBtn.classList.toggle("active", allSelected);
+    selectAllBtn.textContent = allSelected ? t("bulk_deselect") : t("btn_select_all");
+  }
+}
+
+function updateBulkBar() {
+  const bar = document.getElementById("bulk-bar");
+  const countEl = document.getElementById("bulk-count");
+  if (!bar) return;
+  const n = selectedTabIds.size;
+  bar.hidden = n === 0;
+  if (countEl) countEl.textContent = n === 1 ? t("bulk_selected_tab", n) : t("bulk_selected_tabs", n);
+}
+
+function selectAllVisible() {
+  bucketList.querySelectorAll("[data-tab-id]").forEach(row => {
+    selectedTabIds.add(Number(row.dataset.tabId));
+  });
+  syncSelectionUI();
+}
+
+function deselectAll() {
+  selectedTabIds.clear();
+  lastClickedTabId = null;
+  syncSelectionUI();
+}
+
+function bulkClose() {
+  const ids = [...selectedTabIds];
   if (!ids.length) return;
+  showUndoToast(ids.length === 1 ? t("closed_n_tabs", ids.length) : t("closed_n_tabs_plural", ids.length));
+  chrome.tabs.remove(ids, () => { deselectAll(); loadData(); });
+  trackAnalytics("tabsClosedManual", ids.length);
+}
+
+function bulkNewWindow() {
+  const ids = [...selectedTabIds];
+  if (!ids.length) return;
+  chrome.windows.create({ tabId: ids[0] }, (win) => {
+    if (ids.length > 1) {
+      chrome.tabs.move(ids.slice(1), { windowId: win.id, index: -1 }, () => {
+        deselectAll();
+        loadData();
+      });
+    } else {
+      deselectAll();
+      loadData();
+    }
+  });
+}
+
+function bulkGroup() {
+  const ids = [...selectedTabIds];
+  if (!ids.length) return;
+  const tabs = ids.map(id => allTabs.find(t => t.id === id)).filter(Boolean);
+  const windowIds = new Set(tabs.map(t => t.windowId));
+  if (windowIds.size > 1) {
+    // Move all tabs to the first tab's window before grouping
+    const targetWin = tabs[0].windowId;
+    const toMove = ids.filter(id => { const t = allTabs.find(x => x.id === id); return t && t.windowId !== targetWin; });
+    chrome.tabs.move(toMove, { windowId: targetWin, index: -1 }, () => {
+      chrome.tabs.group({ tabIds: ids }, () => { deselectAll(); loadData(); });
+    });
+  } else {
+    chrome.tabs.group({ tabIds: ids }, () => { deselectAll(); loadData(); });
+  }
+}
+
+function bulkSnooze() {
+  const ids = [...selectedTabIds];
+  for (const id of ids) {
+    chrome.runtime.sendMessage({ action: "snooze:create", tabId: id, delay: 3600000 });
+  }
+  deselectAll();
+  loadData();
+}
+
+function bulkReadLater() {
+  for (const id of selectedTabIds) {
+    const tab = allTabs.find(t => t.id === id);
+    if (tab) chrome.runtime.sendMessage({ action: "readingQueue:add", url: tab.url, title: tab.title });
+  }
+  deselectAll();
+}
+
+function closeTabs(tabs) {
+  const ids = tabs.map((t) => t.id).filter(Boolean);
+  if (!ids.length) return;
+  showUndoToast(ids.length === 1 ? t("closed_n_tabs", ids.length) : t("closed_n_tabs_plural", ids.length));
   chrome.tabs.remove(ids, () => loadData());
+  trackAnalytics("tabsClosedManual", ids.length);
 }
 
 function closeTab(tab) {
   if (!tab.id) return;
+  showUndoToast(t("closed_1_tab"));
   chrome.tabs.remove(tab.id, () => loadData());
+  trackAnalytics("tabsClosedManual", 1);
 }
 
 function focusTab(tab) {
@@ -262,42 +1442,70 @@ function scheduleRefresh() {
   }, 200);
 }
 
-scopeSelect.value = loadScope();
-searchInput.value = loadSearch();
-minTabsInput.value = String(loadMinTabs());
-collapseToggle.checked = loadCollapseSubdomains();
-
-scopeSelect.addEventListener("change", () => {
-  saveScope(scopeSelect.value);
+async function init() {
+  settings = await loadSettings();
+  await initI18n();
+  normalizeSettings();
+  applySettingsToUI();
+  await loadSessions();
   loadData();
+}
+
+if (scopeSelect) scopeSelect.addEventListener("change", () => { updateSetting("scope", scopeSelect.value); loadData(); });
+if (searchInput) searchInput.addEventListener("input", () => { updateSetting("search", searchInput.value); render(); });
+if (minTabsInput) minTabsInput.addEventListener("input", () => { const v = Math.max(1, Number(minTabsInput.value) || 1); minTabsInput.value = String(v); updateSetting("minTabs", v); render(); });
+if (filterPinnedSelect) filterPinnedSelect.addEventListener("change", () => { updateSetting("filterPinned", filterPinnedSelect.value); render(); });
+if (filterAgeInput) filterAgeInput.addEventListener("input", () => { const v = Math.max(0, Number(filterAgeInput.value) || 0); filterAgeInput.value = String(v); updateSetting("filterAgeDays", v); render(); });
+if (collapseToggle) collapseToggle.addEventListener("change", () => { updateSetting("collapseSubdomains", collapseToggle.checked); rebuildBucketsFromFilters(); });
+if (viewModeSelect) viewModeSelect.addEventListener("change", () => { updateSetting("viewMode", viewModeSelect.value); rebuildBucketsFromFilters(); });
+if (sortSelect) sortSelect.addEventListener("change", () => { updateSetting("sortMode", sortSelect.value); render(); });
+if (dupIncludePinnedToggle) dupIncludePinnedToggle.addEventListener("change", () => { updateSetting("duplicatesIncludePinned", dupIncludePinnedToggle.checked); });
+if (dupCloseNewestButton) dupCloseNewestButton.addEventListener("click", () => closeAllDuplicates(true));
+if (dupCloseOldestButton) dupCloseOldestButton.addEventListener("click", () => closeAllDuplicates(false));
+if (saveSessionButton) saveSessionButton.addEventListener("click", () => saveSession());
+if (sessionNameInput) sessionNameInput.addEventListener("keydown", (e) => { if (e.key === "Enter") saveSession(); });
+if (undoButton) undoButton.addEventListener("click", () => { chrome.sessions.restore(); undoToast.hidden = true; });
+if (refreshButton) refreshButton.addEventListener("click", () => loadData());
+
+/* Bulk bar buttons */
+const bulkCloseBtn = document.getElementById("bulk-close");
+const bulkNewWindowBtn = document.getElementById("bulk-new-window");
+const bulkGroupBtn = document.getElementById("bulk-group");
+const bulkSnoozeBtn = document.getElementById("bulk-snooze");
+const bulkQueueBtn = document.getElementById("bulk-queue");
+const bulkDeselectBtn = document.getElementById("bulk-deselect");
+const selectAllBtn = document.getElementById("select-all-btn");
+const collapseAllBtn = document.getElementById("collapse-all");
+const expandAllBtn = document.getElementById("expand-all");
+
+if (bulkCloseBtn) bulkCloseBtn.addEventListener("click", bulkClose);
+if (bulkNewWindowBtn) bulkNewWindowBtn.addEventListener("click", bulkNewWindow);
+if (bulkGroupBtn) bulkGroupBtn.addEventListener("click", bulkGroup);
+if (bulkSnoozeBtn) bulkSnoozeBtn.addEventListener("click", bulkSnooze);
+if (bulkQueueBtn) bulkQueueBtn.addEventListener("click", bulkReadLater);
+if (bulkDeselectBtn) bulkDeselectBtn.addEventListener("click", deselectAll);
+if (selectAllBtn) selectAllBtn.addEventListener("click", () => {
+  if (selectAllBtn.classList.contains("active")) { deselectAll(); } else { selectAllVisible(); }
+});
+if (collapseAllBtn) collapseAllBtn.addEventListener("click", () => {
+  bucketList.querySelectorAll("details[open]").forEach(d => d.open = false);
+});
+if (expandAllBtn) expandAllBtn.addEventListener("click", () => {
+  bucketList.querySelectorAll("details:not([open])").forEach(d => d.open = true);
 });
 
-searchInput.addEventListener("input", () => {
-  saveSearch(searchInput.value);
-  render();
+/* Keyboard shortcuts */
+document.addEventListener("keydown", (e) => {
+  if (e.target.matches("input, select, textarea")) return;
+  if ((e.ctrlKey || e.metaKey) && e.key === "a") { e.preventDefault(); selectAllVisible(); }
+  else if (e.key === "Delete" || e.key === "Backspace") { if (selectedTabIds.size) { e.preventDefault(); bulkClose(); } }
+  else if (e.key === "Escape") { deselectAll(); }
 });
-
-minTabsInput.addEventListener("input", () => {
-  const value = Number(minTabsInput.value) || 1;
-  minTabsInput.value = String(value < 1 ? 1 : value);
-  saveMinTabs(minTabsInput.value);
-  render();
-});
-
-collapseToggle.addEventListener("change", () => {
-  saveCollapseSubdomains(collapseToggle.checked);
-  loadData();
-});
-
-refreshButton.addEventListener("click", loadData);
 
 chrome.tabs.onCreated.addListener(scheduleRefresh);
 chrome.tabs.onRemoved.addListener(scheduleRefresh);
 chrome.tabs.onUpdated.addListener(scheduleRefresh);
 chrome.tabs.onActivated.addListener(scheduleRefresh);
+if (chrome.tabGroups && chrome.tabGroups.onUpdated) chrome.tabGroups.onUpdated.addListener(scheduleRefresh);
 
-if (chrome.tabGroups && chrome.tabGroups.onUpdated) {
-  chrome.tabGroups.onUpdated.addListener(scheduleRefresh);
-}
-
-loadData();
+init();

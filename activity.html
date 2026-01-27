@@ -1,0 +1,58 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title data-i18n="page_title_activity">Tabula Rasa Activity Log</title>
+    <link rel="stylesheet" href="settings.css" />
+    <script src="theme.js"></script>
+  </head>
+  <body>
+    <header data-ui="activity-header">
+      <div>
+        <h1 data-i18n="nav_activity">Activity Log</h1>
+        <p class="subtitle" data-i18n="subtitle_activity">Local-only timestamped log of tab events.</p>
+      </div>
+      <div class="header-actions">
+        <a class="header-link" href="dashboard.html" data-i18n="nav_dashboard">Dashboard</a>
+        <a class="header-link" href="settings.html" data-i18n="nav_settings">Settings</a>
+        <a class="header-link" href="features.html" data-i18n="nav_features">Features</a>
+        <a class="header-link" href="analytics.html" data-i18n="nav_analytics">Analytics</a>
+        <a class="header-link" href="reading-queue.html" data-i18n="nav_reading_queue">Reading Queue</a>
+        <span class="header-link current" aria-current="page" data-i18n="nav_activity">Activity</span>
+      </div>
+    </header>
+
+    <main>
+      <section class="panel">
+        <h2 data-i18n="activity_closed_tabs">Closed Tabs</h2>
+        <div class="panel-body">
+          <div id="closed-history-list" class="panel-list"></div>
+          <div class="panel-row">
+            <button id="closed-history-clear" class="btn-danger"
+              data-i18n-tooltip="tooltip_clear_history"
+              data-tooltip="Permanently delete closed tab history"
+              data-i18n="btn_clear_history">Clear history</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2 data-i18n="activity_events">Events</h2>
+        <div class="panel-body">
+          <div class="panel-row">
+            <input id="activity-search" type="text" data-i18n-placeholder="placeholder_filter_events" placeholder="Filter events..." />
+            <button id="activity-export" data-i18n-tooltip="tooltip_export_json" data-tooltip="Download all events as a JSON file" data-tooltip-pos="bottom" data-i18n="btn_export_json">Export JSON</button>
+            <button id="activity-clear" class="btn-danger" data-i18n-tooltip="tooltip_clear_log" data-tooltip="Permanently delete all activity events" data-tooltip-pos="bottom" data-i18n="btn_clear_log">Clear log</button>
+          </div>
+          <div id="activity-list" class="activity-table-wrap"></div>
+        </div>
+      </section>
+    </main>
+
+    <script src="settings.js"></script>
+    <script src="i18n.js"></script>
+    <script src="shared.js"></script>
+    <script src="activity.js"></script>
+  </body>
+</html>

@@ -1,0 +1,1631 @@
+/* Service worker — loads shared utilities then runs automation */
+try { importScripts("shared.js", "settings.js", "i18n.js"); } catch (e) { console.error("importScripts failed", e); }
+
+const CLOSE_OLD_TABS_ALARM = "tabulaCloseOldTabs";
+const OLD_TABS_ALARM = "tabulaOldTabs";
+const SNOOZE_ALARM = "tabulaSnooze";
+const ANALYTICS_ALARM = "tabulaAnalyticsSnapshot";
+
+const SNOOZE_KEY = "tabulaSnoozes";
+const ANALYTICS_KEY = "tabulaAnalytics";
+const ANALYTICS_HISTORY_KEY = "tabulaAnalyticsHistory";
+const READING_QUEUE_KEY = "tabulaReadingQueue";
+const CLOSED_HISTORY_KEY = "tabulaClosedHistory";
+const ACTIVITY_LOG_KEY = "tabulaActivityLog";
+const DEPENDENCY_GRAPH_KEY = "tabulaDependencyGraph";
+const WORKSPACES_KEY = "tabulaWorkspaces";
+const WINDOW_PROFILES_KEY = "tabulaWindowProfiles";
+const HEATMAP_KEY = "tabulaHeatmap";
+const PRELOAD_PATTERNS_KEY = "tabulaPreloadPatterns";
+
+let settingsCache = { ...SETTINGS_DEFAULTS };
+const recentlyCreatedTabs = new Map();
+const recentlyHandledTabs = new Map();
+const suppressedTabs = new Map();
+
+/* ── Settings ── */
+
+function loadBgSettings() {
+  return new Promise((resolve) => {
+    if (!chrome.storage || !chrome.storage.local) {
+      const fallbackLang = typeof getDefaultLocale === "function" ? getDefaultLocale() : SETTINGS_DEFAULTS.language;
+      resolve({ ...SETTINGS_DEFAULTS, language: fallbackLang });
+      return;
+    }
+    chrome.storage.local.get(SETTINGS_DEFAULTS, (data) => {
+      chrome.storage.local.get(["language"], (langData) => {
+        const hasStoredLanguage = Object.prototype.hasOwnProperty.call(langData, "language");
+        let language = data.language;
+        if (!hasStoredLanguage || !language) {
+          language = typeof getDefaultLocale === "function" ? getDefaultLocale() : SETTINGS_DEFAULTS.language;
+          chrome.storage.local.set({ language });
+        } else if (typeof resolveLocale === "function") {
+          const resolved = resolveLocale(language);
+          if (resolved !== language) {
+            language = resolved;
+            chrome.storage.local.set({ language });
+          }
+        }
+        resolve({ ...SETTINGS_DEFAULTS, ...data, language });
+      });
+    });
+  });
+}
+
+async function refreshSettingsCache() {
+  settingsCache = await loadBgSettings();
+  await migrateCleanupSettings();
+  await refreshI18n();
+  await normalizeLocalizedDefaults();
+}
+
+async function migrateCleanupSettings() {
+  if (settingsCache.closeOldTabsEnabled) return;
+  if (!settingsCache.cleanupEnabled) return;
+  const patch = {
+    closeOldTabsEnabled: true,
+    closeOldTabsDays: settingsCache.cleanupDays,
+    closeOldTabsIncludePinned: settingsCache.cleanupIncludePinned,
+    closeOldTabsExcludeDomains: settingsCache.cleanupExcludeDomains,
+    cleanupEnabled: false
+  };
+  settingsCache = { ...settingsCache, ...patch };
+  await chrome.storage.local.set(patch);
+}
+
+async function refreshI18n() {
+  const locale = settingsCache.language || "en";
+  try {
+    await loadLocale(locale);
+  } catch (err) {
+    log("i18n:load-error", err);
+  }
+}
+
+async function normalizeLocalizedDefaults() {
+  const defaultOldTabsTitle = SETTINGS_DEFAULTS.oldTabsGroupTitle;
+  const localizedOldTabsTitle = t("default_old_tabs_group");
+  if (localizedOldTabsTitle === "default_old_tabs_group") return;
+  if (!settingsCache.oldTabsGroupTitle || settingsCache.oldTabsGroupTitle === defaultOldTabsTitle) {
+    if (settingsCache.oldTabsGroupTitle !== localizedOldTabsTitle) {
+      settingsCache.oldTabsGroupTitle = localizedOldTabsTitle;
+      await chrome.storage.local.set({ oldTabsGroupTitle: localizedOldTabsTitle });
+    }
+  }
+}
+
+/* ── Domain helpers (delegate to shared.js) ── */
+
+function parseExcludeDomains(value) {
+  if (!value) return [];
+  return value
+    .split(",")
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function isExcludedDomain(hostname, excludeList) {
+  if (!hostname) return true;
+  return excludeList.some((domain) => hostname === domain || hostname.endsWith(`.${domain}`));
+}
+
+/* ── TTL tracking ── */
+
+function markRecent(map, tabId, ttlMs = 10000) {
+  map.set(tabId, Date.now());
+  setTimeout(() => map.delete(tabId), ttlMs);
+}
+
+function wasRecentlyMarked(map, tabId, ttlMs = 10000) {
+  const ts = map.get(tabId);
+  if (!ts) return false;
+  if (Date.now() - ts > ttlMs) {
+    map.delete(tabId);
+    return false;
+  }
+  return true;
+}
+
+function suppressTabs(tabIds, ttlMs = 10000) {
+  (tabIds || []).filter(Boolean).forEach((tabId) => markRecent(suppressedTabs, tabId, ttlMs));
+}
+
+function isSuppressed(tabId) {
+  return wasRecentlyMarked(suppressedTabs, tabId, 10000);
+}
+
+/* ── Analytics ── */
+
+async function incrementAnalytics(key, delta = 1) {
+  if (!settingsCache.analyticsEnabled) return;
+  try {
+    const data = await chrome.storage.local.get({ [ANALYTICS_KEY]: {} });
+    const analytics = data[ANALYTICS_KEY] || {};
+    analytics[key] = (analytics[key] || 0) + delta;
+    analytics.updatedAt = Date.now();
+    await chrome.storage.local.set({ [ANALYTICS_KEY]: analytics });
+  } catch (err) {
+    log("analytics:increment-error", err);
+  }
+}
+
+function getDateKey(timestamp = Date.now()) {
+  return new Date(timestamp).toISOString().slice(0, 10);
+}
+
+async function computeAnalyticsSnapshot() {
+  const [tabs, groups] = await Promise.all([tabsQuery({}), tabGroupsQuery({})]);
+  const now = Date.now();
+  const webTabs = tabs.filter((tab) => isWebUrl(tab.url || tab.pendingUrl));
+
+  const domainCounts = new Map();
+  for (const tab of webTabs) {
+    const url = tab.url || tab.pendingUrl;
+    const domain = getDomainFromUrl(url, { collapseSubdomains: settingsCache.collapseSubdomains });
+    domainCounts.set(domain, (domainCounts.get(domain) || 0) + 1);
+  }
+
+  const normalizedMap = new Map();
+  for (const tab of webTabs) {
+    const key = normalizeUrl(tab.url || tab.pendingUrl, settingsCache.duplicatesMatchMode);
+    if (!key) continue;
+    if (!normalizedMap.has(key)) normalizedMap.set(key, 0);
+    normalizedMap.set(key, normalizedMap.get(key) + 1);
+  }
+
+  let duplicateGroups = 0;
+  let duplicateTabs = 0;
+  for (const count of normalizedMap.values()) {
+    if (count > 1) {
+      duplicateGroups += 1;
+      duplicateTabs += count - 1;
+    }
+  }
+
+  const oldCutoff = now - (Number(settingsCache.oldTabsDays) || 2) * 86400000;
+  const closeCutoff = now - (Number(settingsCache.closeOldTabsDays) || 7) * 86400000;
+
+  const oldTabs = tabs.filter((tab) => tab.lastAccessed && tab.lastAccessed < oldCutoff).length;
+  const closeOldTabs = tabs.filter((tab) => tab.lastAccessed && tab.lastAccessed < closeCutoff).length;
+
+  return {
+    date: getDateKey(now),
+    timestamp: now,
+    totals: {
+      totalTabs: tabs.length,
+      webTabs: webTabs.length,
+      pinnedTabs: tabs.filter((tab) => tab.pinned).length,
+      groupCount: groups.length,
+      groupedTabs: tabs.filter((tab) => typeof tab.groupId === "number" && tab.groupId >= 0).length,
+      domainCount: domainCounts.size,
+      duplicateGroups,
+      duplicateTabs,
+      oldTabs,
+      closeOldTabs
+    },
+    topDomains: Array.from(domainCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 10)
+      .map(([domain, count]) => ({ domain, count }))
+  };
+}
+
+async function upsertAnalyticsHistory(snapshot) {
+  if (!settingsCache.analyticsEnabled) return;
+  const data = await chrome.storage.local.get({ [ANALYTICS_HISTORY_KEY]: [] });
+  const history = Array.isArray(data[ANALYTICS_HISTORY_KEY]) ? data[ANALYTICS_HISTORY_KEY] : [];
+  const next = history.filter((entry) => entry.date !== snapshot.date);
+  next.push(snapshot);
+  next.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+  const trimmed = next.slice(-60);
+  await chrome.storage.local.set({ [ANALYTICS_HISTORY_KEY]: trimmed });
+}
+
+async function ensureDailySnapshot() {
+  if (!settingsCache.analyticsEnabled) return;
+  const data = await chrome.storage.local.get({ [ANALYTICS_HISTORY_KEY]: [] });
+  const history = Array.isArray(data[ANALYTICS_HISTORY_KEY]) ? data[ANALYTICS_HISTORY_KEY] : [];
+  const today = getDateKey();
+  if (history.some((entry) => entry.date === today)) return;
+  const snapshot = await computeAnalyticsSnapshot();
+  await upsertAnalyticsHistory(snapshot);
+}
+
+/* ── Tab focus/duplicate handling ── */
+
+async function focusExistingTab(tab) {
+  if (!tab || !tab.id) return;
+  try {
+    await chrome.windows.update(tab.windowId, { focused: true });
+    await updateTab(tab.id, { active: true });
+  } catch (err) {
+    log("focusTab:error", err);
+  }
+}
+
+async function handleFocusExisting(tab) {
+  if (!settingsCache.focusExistingEnabled) return false;
+  if (!wasRecentlyMarked(recentlyCreatedTabs, tab.id)) return false;
+  if (wasRecentlyMarked(recentlyHandledTabs, tab.id, 3000)) return false;
+
+  const url = tab.url || tab.pendingUrl;
+  if (!url || isSkippableUrl(url)) return false;
+
+  const key = normalizeUrl(url, settingsCache.focusExistingMatchMode);
+  if (!key) return false;
+
+  const tabs = await tabsQuery({});
+  const matches = tabs.filter((candidate) => {
+    if (candidate.id === tab.id) return false;
+    const candidateKey = normalizeUrl(candidate.url || candidate.pendingUrl, settingsCache.focusExistingMatchMode);
+    return candidateKey && candidateKey === key;
+  });
+
+  if (!matches.length) return false;
+  if (tab.pinned && !settingsCache.focusExistingIncludePinned) return false;
+
+  const target = matches.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
+  await focusExistingTab(target);
+
+  markRecent(recentlyHandledTabs, tab.id, 3000);
+  try { chrome.tabs.remove(tab.id); } catch (err) { log("focusExisting:remove-error", err); }
+  incrementAnalytics("focusExisting");
+  return true;
+}
+
+async function handleDuplicateNavigation(tab) {
+  if (!settingsCache.duplicatesAutoCloseEnabled) return false;
+  if (wasRecentlyMarked(recentlyHandledTabs, tab.id, 3000)) return false;
+
+  const url = tab.url || tab.pendingUrl;
+  if (!url || isSkippableUrl(url)) return false;
+
+  const key = normalizeUrl(url, settingsCache.duplicatesMatchMode);
+  if (!key) return false;
+
+  const tabs = await tabsQuery({});
+  const matches = tabs.filter((candidate) => {
+    if (candidate.id === tab.id) return false;
+    const candidateKey = normalizeUrl(candidate.url || candidate.pendingUrl, settingsCache.duplicatesMatchMode);
+    return candidateKey && candidateKey === key;
+  });
+
+  if (!matches.length) return false;
+  if (tab.pinned && !settingsCache.duplicatesAutoCloseIncludePinned) return false;
+
+  const target = matches.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
+  await focusExistingTab(target);
+  markRecent(recentlyHandledTabs, tab.id, 3000);
+  try { chrome.tabs.remove(tab.id); } catch (err) { log("duplicateNav:remove-error", err); }
+  incrementAnalytics("duplicatesAutoClosed");
+  return true;
+}
+
+/* ── Old tabs grouping ── */
+
+async function runOldTabsGrouping() {
+  if (!settingsCache.oldTabsEnabled) return;
+  const targetTitle = settingsCache.oldTabsGroupTitle || t("default_old_tabs_group");
+  const fallbackTitle = SETTINGS_DEFAULTS.oldTabsGroupTitle;
+  const days = Number(settingsCache.oldTabsDays) || 1;
+  const cutoff = Date.now() - days * 86400000;
+
+  try {
+    const [tabs, groups] = await Promise.all([tabsQuery({}), tabGroupsQuery({})]);
+    const byWindow = new Map();
+    const oldGroupByWindow = new Map();
+
+    for (const group of groups) {
+      if (group.title === targetTitle || group.title === fallbackTitle) {
+        if (group.title !== targetTitle) {
+          try { await updateGroup(group.id, { title: targetTitle }); } catch (err) { log("oldTabsGrouping:rename-error", err); }
+        }
+        oldGroupByWindow.set(group.windowId, group.id);
+      }
+    }
+
+    for (const tab of tabs) {
+      if (!tab || !tab.id) continue;
+      if (tab.active) continue;
+      if (!settingsCache.oldTabsIncludePinned && tab.pinned) continue;
+      if (!tab.lastAccessed || tab.lastAccessed > cutoff) continue;
+      const url = tab.url || tab.pendingUrl;
+      if (!url || isSkippableUrl(url)) continue;
+      const oldGroupId = oldGroupByWindow.get(tab.windowId);
+      if (oldGroupId && tab.groupId === oldGroupId) continue;
+      if (!byWindow.has(tab.windowId)) byWindow.set(tab.windowId, []);
+      byWindow.get(tab.windowId).push(tab);
+    }
+
+    if (!byWindow.size) return;
+
+    for (const [windowId, tabsToMove] of byWindow.entries()) {
+      try {
+        const windowGroups = await tabGroupsQuery({ windowId });
+        const existing = windowGroups.find((group) => group.title === targetTitle || group.title === fallbackTitle);
+        const allTabIds = tabsToMove.map((tab) => tab.id);
+        const tabIds = allTabIds.slice();
+        let groupId = existing ? existing.id : null;
+
+        if (!groupId) {
+          const firstId = tabIds.shift();
+          groupId = await groupTabIds({ tabIds: [firstId] });
+          await updateGroup(groupId, {
+            title: targetTitle,
+            color: settingsCache.oldTabsGroupColor,
+            collapsed: !!settingsCache.oldTabsCollapse
+          });
+        } else if (existing && existing.title !== targetTitle) {
+          try { await updateGroup(groupId, { title: targetTitle }); } catch (err) { log("oldTabsGrouping:rename-error", err); }
+        }
+
+        if (tabIds.length) {
+          await groupTabIds({ groupId, tabIds });
+        }
+
+        if (settingsCache.oldTabsCollapse) {
+          await updateGroup(groupId, { collapsed: true });
+        }
+        if (settingsCache.oldTabsDiscard) {
+          chrome.tabs.discard(allTabIds);
+          incrementAnalytics("oldTabsDiscarded", allTabIds.length);
+        }
+        incrementAnalytics("oldTabsGrouped", allTabIds.length);
+      } catch (err) {
+        log("oldTabsGrouping:window-error", { windowId, error: err });
+      }
+    }
+  } catch (err) {
+    log("oldTabsGrouping:error", err);
+  }
+}
+
+/* ── Close old tabs ── */
+
+function getCloseOldTabsSettings() {
+  const enabled = settingsCache.closeOldTabsEnabled || settingsCache.cleanupEnabled;
+  const days = settingsCache.closeOldTabsEnabled
+    ? settingsCache.closeOldTabsDays
+    : settingsCache.cleanupDays;
+  const includePinned = settingsCache.closeOldTabsEnabled
+    ? settingsCache.closeOldTabsIncludePinned
+    : settingsCache.cleanupIncludePinned;
+  const excludeDomains = settingsCache.closeOldTabsEnabled
+    ? settingsCache.closeOldTabsExcludeDomains
+    : settingsCache.cleanupExcludeDomains;
+  return { enabled, days: Number(days) || 1, includePinned, excludeDomains };
+}
+
+async function runCloseOldTabs(ruleOverride) {
+  const rule = ruleOverride || getCloseOldTabsSettings();
+  if (!rule.enabled) return;
+
+  const cutoff = Date.now() - rule.days * 86400000;
+  const excludeList = parseExcludeDomains(rule.excludeDomains);
+
+  try {
+    const tabs = await tabsQuery({});
+    const ids = [];
+
+    for (const tab of tabs) {
+      if (!tab || !tab.id) continue;
+      if (!rule.includePinned && tab.pinned) continue;
+      if (tab.active) continue;
+      if (!tab.lastAccessed || tab.lastAccessed > cutoff) continue;
+      const url = tab.url || tab.pendingUrl;
+      if (!url || isSkippableUrl(url)) continue;
+      const hostname = getHostname(url);
+      if (isExcludedDomain(hostname, excludeList)) continue;
+      ids.push(tab.id);
+    }
+
+    if (!ids.length) return;
+    chrome.tabs.remove(ids, () => {
+      incrementAnalytics("closeOldTabsClosed", ids.length);
+      log("closeOldTabs:removed", { count: ids.length });
+    });
+  } catch (err) {
+    log("closeOldTabs:error", err);
+  }
+}
+
+/* ── Auto group rules ── */
+
+async function applyAutoGroupRules(tab) {
+  if (!settingsCache.autoGroupEnabled) return;
+  const url = tab.url || tab.pendingUrl;
+  if (!url || isSkippableUrl(url)) return;
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return;
+  }
+
+  const hostname = parsed.hostname.toLowerCase();
+  const pathname = parsed.pathname || "/";
+  const rules = Array.isArray(settingsCache.autoGroupRules) ? settingsCache.autoGroupRules : [];
+
+  for (const rule of rules) {
+    if (!rule || !rule.enabled) continue;
+    const domain = String(rule.domain || "").trim().toLowerCase();
+    if (!domain) continue;
+    // Feature 8: Regex matching
+    if (settingsCache.featureRegexAutoGroup && rule.regexPattern) {
+      try {
+        const re = new RegExp(rule.regexPattern, "i");
+        if (!re.test(url)) continue;
+      } catch {
+        continue; // Invalid regex, skip rule
+      }
+    } else if (!(hostname === domain || hostname.endsWith(`.${domain}`))) {
+      continue;
+    }
+    if (rule.pathContains) {
+      const needle = String(rule.pathContains).trim();
+      if (needle && !pathname.includes(needle)) continue;
+    }
+
+    const title = rule.groupTitle || t("default_grouped_title");
+    const color = rule.groupColor || "grey";
+
+    try {
+      const groups = await tabGroupsQuery({ windowId: tab.windowId });
+      const existing = groups.find((group) => group.title === title && group.color === color);
+      let groupId = existing ? existing.id : null;
+      if (!groupId) {
+        groupId = await groupTabIds({ tabIds: [tab.id] });
+        await updateGroup(groupId, { title, color, collapsed: !!rule.collapse });
+      } else if (tab.groupId !== groupId) {
+        await groupTabIds({ groupId, tabIds: [tab.id] });
+        if (rule.collapse) {
+          await updateGroup(groupId, { collapsed: true });
+        }
+      }
+      incrementAnalytics("autoGrouped");
+    } catch (err) {
+      log("autoGroup:error", { rule: rule.domain, error: err });
+    }
+    break;
+  }
+}
+
+/* ── Auto sort ungrouped tabs by domain ── */
+
+let sortByDomainTimer = null;
+
+function scheduleSortByDomain() {
+  if (!settingsCache.autoSortByDomainEnabled) return;
+  if (sortByDomainTimer) clearTimeout(sortByDomainTimer);
+  sortByDomainTimer = setTimeout(sortUngroupedTabsByDomain, 500);
+}
+
+async function sortUngroupedTabsByDomain() {
+  sortByDomainTimer = null;
+  if (!settingsCache.autoSortByDomainEnabled) return;
+
+  try {
+    const windows = await new Promise((r) => chrome.windows.getAll({ populate: false }, r));
+    for (const win of windows) {
+      const tabs = await tabsQuery({ windowId: win.id });
+      const ungrouped = tabs.filter((t) => t.groupId === -1 && !t.pinned);
+      if (ungrouped.length < 2) continue;
+
+      const sorted = ungrouped.slice().sort((a, b) => {
+        const da = domainOf(a);
+        const db = domainOf(b);
+        if (da !== db) return da.localeCompare(db);
+        return a.index - b.index;
+      });
+
+      // Check if already in order
+      const alreadySorted = sorted.every((t, i) => t.id === ungrouped[i].id);
+      if (alreadySorted) continue;
+
+      // Move tabs to match sorted order
+      // Find the first index of ungrouped tabs to anchor moves
+      const startIndex = ungrouped.reduce((min, t) => Math.min(min, t.index), Infinity);
+      for (let i = 0; i < sorted.length; i++) {
+        await new Promise((r) => chrome.tabs.move(sorted[i].id, { index: startIndex + i }, r));
+      }
+    }
+  } catch (err) {
+    log("autoSortByDomain:error", err);
+  }
+}
+
+function domainOf(tab) {
+  try {
+    return new URL(tab.url || tab.pendingUrl || "").hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+/* ── Snooze ── */
+
+async function getSnoozes() {
+  const data = await chrome.storage.local.get({ [SNOOZE_KEY]: [] });
+  return Array.isArray(data[SNOOZE_KEY]) ? data[SNOOZE_KEY] : [];
+}
+
+async function setSnoozes(list) {
+  await chrome.storage.local.set({ [SNOOZE_KEY]: list });
+}
+
+async function scheduleSnoozeAlarmIfNeeded() {
+  const snoozes = await getSnoozes();
+  if (!snoozes.length) {
+    chrome.alarms.clear(SNOOZE_ALARM);
+    return;
+  }
+  chrome.alarms.create(SNOOZE_ALARM, { periodInMinutes: 15 });
+}
+
+async function createSnoozeFromTab(hours) {
+  const tabs = await tabsQuery({ active: true, currentWindow: true });
+  const tab = tabs[0];
+  if (!tab || !tab.id) return null;
+  const url = tab.url || tab.pendingUrl;
+  if (!url || isSkippableUrl(url)) return null;
+  const restoreAt = Date.now() + hours * 3600000;
+  const snooze = {
+    id: String(Date.now()),
+    createdAt: Date.now(),
+    restoreAt,
+    windowId: tab.windowId,
+    tabs: [{
+      url, title: tab.title || "", pinned: !!tab.pinned,
+      groupTitle: null, groupColor: null, groupCollapsed: false, active: true
+    }]
+  };
+  const snoozes = await getSnoozes();
+  await setSnoozes([snooze, ...snoozes]);
+  try { chrome.tabs.remove(tab.id); } catch (err) { log("snooze:remove-error", err); }
+  incrementAnalytics("snoozed", 1);
+  scheduleSnoozeAlarmIfNeeded();
+  return snooze;
+}
+
+async function createSnoozeFromWindow(hours) {
+  const tabs = await tabsQuery({ currentWindow: true });
+  if (!tabs.length) return null;
+  const groups = await tabGroupsQuery({ windowId: tabs[0].windowId });
+  const groupMap = new Map(groups.map((group) => [group.id, group]));
+  const restoreAt = Date.now() + hours * 3600000;
+  const payload = [];
+  const tabIdsToClose = [];
+
+  for (const tab of tabs) {
+    const url = tab.url || tab.pendingUrl || "";
+    if (!url || isSkippableUrl(url)) continue;
+    const group = groupMap.get(tab.groupId);
+    payload.push({
+      url, title: tab.title || "", pinned: !!tab.pinned,
+      groupTitle: group ? group.title || t("default_group_title") : null,
+      groupColor: group ? group.color || "grey" : null,
+      groupCollapsed: group ? !!group.collapsed : false,
+      active: !!tab.active
+    });
+    tabIdsToClose.push(tab.id);
+  }
+
+  if (!payload.length) return null;
+  const snooze = {
+    id: String(Date.now()),
+    createdAt: Date.now(),
+    restoreAt,
+    windowId: tabs[0].windowId,
+    tabs: payload
+  };
+  const snoozes = await getSnoozes();
+  await setSnoozes([snooze, ...snoozes]);
+  try { chrome.tabs.remove(tabIdsToClose); } catch (err) { log("snooze:remove-error", err); }
+  incrementAnalytics("snoozed", payload.length);
+  scheduleSnoozeAlarmIfNeeded();
+  return snooze;
+}
+
+function getWindow(windowId) {
+  return new Promise((resolve) => {
+    chrome.windows.get(windowId, { populate: false }, (win) => {
+      if (chrome.runtime.lastError) { resolve(null); return; }
+      resolve(win);
+    });
+  });
+}
+
+function getLastFocusedWindow() {
+  return new Promise((resolve) => {
+    chrome.windows.getLastFocused({ populate: false }, (win) => {
+      if (chrome.runtime.lastError) { resolve(null); return; }
+      resolve(win);
+    });
+  });
+}
+
+async function restoreSnooze(snooze) {
+  if (!snooze || !Array.isArray(snooze.tabs) || !snooze.tabs.length) return;
+
+  let targetWindow = await getWindow(snooze.windowId);
+  if (!targetWindow) {
+    targetWindow = await getLastFocusedWindow();
+  }
+
+  const tabs = snooze.tabs.filter((tab) => tab.url);
+  if (!tabs.length) return;
+
+  let windowId = targetWindow ? targetWindow.id : null;
+  const createdItems = [];
+
+  if (!windowId) {
+    const first = tabs[0];
+    const win = await createWindow({ url: first.url, focused: true });
+    windowId = win.id;
+    if (win.tabs && win.tabs[0]) {
+      createdItems.push({ info: first, tab: win.tabs[0] });
+      suppressTabs([win.tabs[0].id]);
+    }
+  }
+
+  if (createdItems.length) {
+    const firstInfo = tabs[0];
+    if (firstInfo.pinned) {
+      try { await updateTab(createdItems[0].tab.id, { pinned: true }); } catch (err) { log("snooze:pin-error", err); }
+    }
+  } else {
+    const firstInfo = tabs[0];
+    try {
+      const created = await createTab({
+        windowId, url: firstInfo.url, active: !!firstInfo.active, pinned: !!firstInfo.pinned
+      });
+      createdItems.push({ info: firstInfo, tab: created });
+      suppressTabs([created.id]);
+    } catch (err) {
+      log("snooze:first-tab-error", err);
+    }
+  }
+
+  for (let i = 1; i < tabs.length; i += 1) {
+    const info = tabs[i];
+    try {
+      const created = await createTab({
+        windowId, url: info.url, active: false, pinned: !!info.pinned
+      });
+      createdItems.push({ info, tab: created });
+      suppressTabs([created.id]);
+    } catch (err) {
+      log("snooze:restore-tab-failed", { url: info.url, error: err });
+    }
+  }
+
+  const grouped = new Map();
+  for (const item of createdItems) {
+    const info = item.info;
+    if (!info || !info.groupTitle) continue;
+    const key = `${info.groupTitle}::${info.groupColor || "grey"}::${info.groupCollapsed}`;
+    if (!grouped.has(key)) {
+      grouped.set(key, {
+        title: info.groupTitle,
+        color: info.groupColor || "grey",
+        collapsed: !!info.groupCollapsed,
+        tabIds: []
+      });
+    }
+    grouped.get(key).tabIds.push(item.tab.id);
+  }
+
+  for (const group of grouped.values()) {
+    if (!group.tabIds.length) continue;
+    try {
+      const groupId = await groupTabIds({ tabIds: group.tabIds });
+      await updateGroup(groupId, {
+        title: group.title, color: group.color, collapsed: group.collapsed
+      });
+    } catch (err) {
+      log("snooze:group-error", err);
+    }
+  }
+
+  const activeItem = createdItems.find((item) => item.info && item.info.active);
+  if (activeItem) {
+    try { await updateTab(activeItem.tab.id, { active: true }); } catch (err) { log("snooze:activate-error", err); }
+  }
+
+  incrementAnalytics("snoozeRestored", tabs.length);
+}
+
+async function restoreDueSnoozes() {
+  const snoozes = await getSnoozes();
+  if (!snoozes.length) return;
+  const now = Date.now();
+  const due = snoozes.filter((item) => item.restoreAt && item.restoreAt <= now);
+  const remaining = snoozes.filter((item) => !item.restoreAt || item.restoreAt > now);
+
+  for (const item of due) {
+    await restoreSnooze(item);
+  }
+
+  await setSnoozes(remaining);
+  scheduleSnoozeAlarmIfNeeded();
+}
+
+async function applyRulesToAllTabs() {
+  const tabs = await tabsQuery({});
+  for (const tab of tabs) {
+    await applyAutoGroupRules(tab);
+  }
+}
+
+/* ── Feature 3: Domain Budget ── */
+
+async function enforceDomainBudget(tab) {
+  if (!settingsCache.featureDomainBudget) return;
+  const url = tab.url || tab.pendingUrl;
+  if (!url || isSkippableUrl(url)) return;
+  const domain = getDomainFromUrl(url, { collapseSubdomains: settingsCache.collapseSubdomains });
+  const budgets = settingsCache.domainBudgets || {};
+  const limit = budgets[domain] || settingsCache.domainBudgetDefault;
+  if (!limit || limit <= 0) return;
+
+  const allTabs = await tabsQuery({});
+  const domainTabs = allTabs.filter((t) => {
+    const u = t.url || t.pendingUrl;
+    return u && getDomainFromUrl(u, { collapseSubdomains: settingsCache.collapseSubdomains }) === domain;
+  });
+
+  if (domainTabs.length <= limit) return;
+
+  const sorted = domainTabs
+    .filter((t) => t.id !== tab.id && !t.active && !t.pinned)
+    .sort((a, b) => (a.lastAccessed || 0) - (b.lastAccessed || 0));
+
+  const excess = domainTabs.length - limit;
+  const toClose = sorted.slice(0, excess).map((t) => t.id);
+  if (toClose.length) {
+    try { chrome.tabs.remove(toClose); } catch (err) { log("domainBudget:error", err); }
+    logActivity("domainBudget", { domain, closed: toClose.length });
+    incrementAnalytics("domainBudgetClosed", toClose.length);
+  }
+}
+
+/* ── Feature 4: Reading Queue ── */
+
+async function getReadingQueue() {
+  const data = await chrome.storage.local.get({ [READING_QUEUE_KEY]: [] });
+  return Array.isArray(data[READING_QUEUE_KEY]) ? data[READING_QUEUE_KEY] : [];
+}
+
+async function addToReadingQueue(url, title) {
+  if (!settingsCache.featureReadingQueue) return null;
+  const queue = await getReadingQueue();
+  const item = { id: String(Date.now()), url, title: title || url, addedAt: Date.now() };
+  queue.unshift(item);
+  await chrome.storage.local.set({ [READING_QUEUE_KEY]: queue.slice(0, 200) });
+  logActivity("readingQueue:add", { url, title });
+  return item;
+}
+
+async function removeFromReadingQueue(itemId) {
+  const queue = await getReadingQueue();
+  const filtered = queue.filter((item) => item.id !== itemId);
+  await chrome.storage.local.set({ [READING_QUEUE_KEY]: filtered });
+}
+
+/* ── Feature 5: Closed Tab History ── */
+
+async function recordClosedTab(tabId, removeInfo) {
+  if (!settingsCache.featureClosedHistory) return;
+  try {
+    const data = await chrome.storage.local.get({ [CLOSED_HISTORY_KEY]: [] });
+    const history = Array.isArray(data[CLOSED_HISTORY_KEY]) ? data[CLOSED_HISTORY_KEY] : [];
+    // We get tab info from the onRemoved event's limited data + stored cache
+    const entry = {
+      id: String(Date.now()),
+      tabId,
+      windowId: removeInfo.windowId,
+      closedAt: Date.now(),
+      url: closedTabCache.get(tabId)?.url || "",
+      title: closedTabCache.get(tabId)?.title || ""
+    };
+    if (!entry.url) return;
+    history.unshift(entry);
+    await chrome.storage.local.set({ [CLOSED_HISTORY_KEY]: history.slice(0, 100) });
+    closedTabCache.delete(tabId);
+  } catch (err) {
+    log("closedHistory:error", err);
+  }
+}
+
+const closedTabCache = new Map();
+
+function cacheTabForClosure(tab) {
+  if (!tab || !tab.id) return;
+  closedTabCache.set(tab.id, { url: tab.url || tab.pendingUrl || "", title: tab.title || "" });
+  setTimeout(() => closedTabCache.delete(tab.id), 30000);
+}
+
+/* ── Feature 6: Activity Log ── */
+
+async function logActivity(action, details) {
+  if (!settingsCache.featureActivityLog) return;
+  try {
+    const data = await chrome.storage.local.get({ [ACTIVITY_LOG_KEY]: [] });
+    const actLog = Array.isArray(data[ACTIVITY_LOG_KEY]) ? data[ACTIVITY_LOG_KEY] : [];
+    actLog.unshift({ action, details, timestamp: Date.now() });
+    await chrome.storage.local.set({ [ACTIVITY_LOG_KEY]: actLog.slice(0, 1000) });
+  } catch (err) {
+    log("activityLog:error", err);
+  }
+}
+
+/* ── Feature 7: Pinned Tab Guardian ── */
+
+const pinnedStateCache = new Map();
+
+function trackPinnedState(tab) {
+  if (!tab || !tab.id) return;
+  pinnedStateCache.set(tab.id, !!tab.pinned);
+}
+
+async function checkPinnedGuardian(tabId, changeInfo, tab) {
+  if (!settingsCache.featurePinnedGuardian) return;
+  if (changeInfo.pinned === undefined) return;
+  const wasPinned = pinnedStateCache.get(tabId);
+  pinnedStateCache.set(tabId, !!changeInfo.pinned);
+  if (wasPinned === true && changeInfo.pinned === false) {
+    // Tab was unpinned — re-pin it and log
+    try {
+      await updateTab(tabId, { pinned: true });
+      logActivity("pinnedGuardian:repin", { tabId, url: tab.url || tab.pendingUrl });
+    } catch (err) {
+      log("pinnedGuardian:error", err);
+    }
+  }
+}
+
+/* ── Feature 8: Regex Auto-Group (extends applyAutoGroupRules) ── */
+// Handled inline in applyAutoGroupRules by checking rule.regexPattern
+
+/* ── Feature 9: Heatmap data ── */
+
+async function recordHeatmapEvent() {
+  if (!settingsCache.featureHeatmap) return;
+  try {
+    const now = new Date();
+    const day = now.getDay();
+    const hour = now.getHours();
+    const data = await chrome.storage.local.get({ [HEATMAP_KEY]: {} });
+    const heatmap = data[HEATMAP_KEY] || {};
+    const key = `${day}:${hour}`;
+    heatmap[key] = (heatmap[key] || 0) + 1;
+    await chrome.storage.local.set({ [HEATMAP_KEY]: heatmap });
+  } catch (err) {
+    log("heatmap:error", err);
+  }
+}
+
+/* ── Feature 10: Smart Suggestions ── */
+
+async function computeSuggestions() {
+  const suggestions = [];
+  const tabs = await tabsQuery({});
+  const now = Date.now();
+
+  // Stale tabs (>3 days)
+  const stale = tabs.filter((t) => t.lastAccessed && (now - t.lastAccessed) > 3 * 86400000 && !t.pinned && !t.active);
+  if (stale.length >= 3) {
+    const message = stale.length === 1
+      ? t("suggest_close_stale_single", 3)
+      : t("suggest_close_stale_plural", stale.length, 3);
+    suggestions.push({ type: "close-stale", message, tabIds: stale.map((t) => t.id) });
+  }
+
+  // Duplicate URLs
+  const urlMap = new Map();
+  for (const t of tabs) {
+    const key = normalizeUrl(t.url || t.pendingUrl, "ignoreTracking");
+    if (!key) continue;
+    if (!urlMap.has(key)) urlMap.set(key, []);
+    urlMap.get(key).push(t.id);
+  }
+  let dupCount = 0;
+  const dupIds = [];
+  for (const ids of urlMap.values()) {
+    if (ids.length > 1) {
+      dupCount += ids.length - 1;
+      dupIds.push(...ids.slice(1));
+    }
+  }
+  if (dupCount) {
+    const message = dupCount === 1
+      ? t("suggest_duplicate_single")
+      : t("suggest_duplicate_plural", dupCount);
+    suggestions.push({ type: "close-duplicates", message, tabIds: dupIds });
+  }
+
+  // Domain grouping opportunity
+  const domainMap = new Map();
+  for (const t of tabs) {
+    if (t.groupId >= 0) continue;
+    const domain = getDomainFromUrl(t.url || t.pendingUrl, { collapseSubdomains: true });
+    if (!domainMap.has(domain)) domainMap.set(domain, []);
+    domainMap.get(domain).push(t.id);
+  }
+  for (const [domain, ids] of domainMap) {
+    if (ids.length >= 3) {
+      suggestions.push({
+        type: "group-domain",
+        message: t("suggest_group_domain", ids.length, domain),
+        tabIds: ids,
+        domain
+      });
+    }
+  }
+
+  // Discardable tabs (>1 hour inactive, not discarded)
+  const discardable = tabs.filter((t) => !t.active && !t.discarded && t.lastAccessed && (now - t.lastAccessed) > 3600000);
+  if (discardable.length >= 5) {
+    suggestions.push({
+      type: "discard",
+      message: t("suggest_discard", discardable.length),
+      tabIds: discardable.map((t) => t.id)
+    });
+  }
+
+  return suggestions;
+}
+
+/* ── Feature 11: Discard Manager ── */
+
+async function discardTabs(tabIds) {
+  const results = [];
+  for (const id of tabIds) {
+    try {
+      await chrome.tabs.discard(id);
+      results.push({ id, ok: true });
+    } catch (err) {
+      results.push({ id, ok: false, error: String(err) });
+    }
+  }
+  logActivity("discard:bulk", { count: tabIds.length });
+  incrementAnalytics("tabsDiscarded", tabIds.length);
+  return results;
+}
+
+/* ── Feature 12: Dependency Graph ── */
+
+const navigationGraph = new Map(); // tabId → { openerTabId, url, children: [] }
+
+function recordNavigation(details) {
+  if (!settingsCache.featureDependencyGraph) return;
+  const { tabId, sourceTabId, url } = details;
+  if (!sourceTabId || sourceTabId < 0) return;
+  if (!navigationGraph.has(sourceTabId)) {
+    navigationGraph.set(sourceTabId, { children: [] });
+  }
+  navigationGraph.get(sourceTabId).children.push({ tabId, url, timestamp: Date.now() });
+  navigationGraph.set(tabId, { openerTabId: sourceTabId, url, children: [] });
+}
+
+function getDependencyGraph() {
+  const result = {};
+  for (const [tabId, node] of navigationGraph) {
+    result[tabId] = { openerTabId: node.openerTabId || null, url: node.url || "", children: node.children || [] };
+  }
+  return result;
+}
+
+/* ── Feature 13: Workspace Profiles ── */
+
+async function getWorkspaces() {
+  const data = await chrome.storage.local.get({ [WORKSPACES_KEY]: [] });
+  return Array.isArray(data[WORKSPACES_KEY]) ? data[WORKSPACES_KEY] : [];
+}
+
+async function saveWorkspace(name) {
+  const tabs = await tabsQuery({ currentWindow: true });
+  const groups = await tabGroupsQuery({ windowId: tabs[0]?.windowId });
+  const groupMap = new Map(groups.map((g) => [g.id, g]));
+
+  const tabData = tabs.filter((t) => isWebUrl(t.url || t.pendingUrl)).map((t) => {
+    const g = groupMap.get(t.groupId);
+    return {
+      url: t.url || t.pendingUrl, title: t.title || "", pinned: !!t.pinned,
+      groupTitle: g ? g.title || "" : "", groupColor: g ? g.color || "grey" : ""
+    };
+  });
+
+  const workspace = { id: String(Date.now()), name, tabs: tabData, savedAt: Date.now() };
+  const workspaces = await getWorkspaces();
+  workspaces.unshift(workspace);
+  await chrome.storage.local.set({ [WORKSPACES_KEY]: workspaces.slice(0, 20) });
+  logActivity("workspace:save", { name, tabCount: tabData.length });
+  return workspace;
+}
+
+async function restoreWorkspace(workspaceId) {
+  const workspaces = await getWorkspaces();
+  const ws = workspaces.find((w) => w.id === workspaceId);
+  if (!ws || !ws.tabs.length) return false;
+
+  const win = await createWindow({ url: ws.tabs[0].url, focused: true });
+  const windowId = win.id;
+  const createdTabs = [];
+
+  if (win.tabs?.[0]) {
+    createdTabs.push({ info: ws.tabs[0], tab: win.tabs[0] });
+    if (ws.tabs[0].pinned) try { await updateTab(win.tabs[0].id, { pinned: true }); } catch {}
+  }
+
+  for (let i = 1; i < ws.tabs.length; i++) {
+    try {
+      const created = await createTab({ windowId, url: ws.tabs[i].url, pinned: !!ws.tabs[i].pinned });
+      createdTabs.push({ info: ws.tabs[i], tab: created });
+    } catch {}
+  }
+
+  // Group tabs by groupTitle
+  const groupBuckets = new Map();
+  for (const item of createdTabs) {
+    if (!item.info.groupTitle) continue;
+    const key = `${item.info.groupTitle}::${item.info.groupColor}`;
+    if (!groupBuckets.has(key)) groupBuckets.set(key, { title: item.info.groupTitle, color: item.info.groupColor, tabIds: [] });
+    groupBuckets.get(key).tabIds.push(item.tab.id);
+  }
+
+  for (const g of groupBuckets.values()) {
+    if (!g.tabIds.length) continue;
+    try {
+      const gid = await groupTabIds({ tabIds: g.tabIds });
+      await updateGroup(gid, { title: g.title, color: g.color });
+    } catch {}
+  }
+
+  logActivity("workspace:restore", { name: ws.name });
+  return true;
+}
+
+async function deleteWorkspace(workspaceId) {
+  const workspaces = await getWorkspaces();
+  await chrome.storage.local.set({ [WORKSPACES_KEY]: workspaces.filter((w) => w.id !== workspaceId) });
+}
+
+/* ── Feature 14: Window Profiles ── */
+
+async function getWindowProfiles() {
+  const data = await chrome.storage.local.get({ [WINDOW_PROFILES_KEY]: [] });
+  return Array.isArray(data[WINDOW_PROFILES_KEY]) ? data[WINDOW_PROFILES_KEY] : [];
+}
+
+async function saveWindowProfile(name) {
+  const windows = await new Promise((r) => chrome.windows.getAll({ populate: false }, r));
+  const profileWindows = windows.map((w) => ({
+    left: w.left, top: w.top, width: w.width, height: w.height, state: w.state
+  }));
+  const profile = { id: String(Date.now()), name, windows: profileWindows, savedAt: Date.now() };
+  const profiles = await getWindowProfiles();
+  profiles.unshift(profile);
+  await chrome.storage.local.set({ [WINDOW_PROFILES_KEY]: profiles.slice(0, 10) });
+  logActivity("windowProfile:save", { name });
+  return profile;
+}
+
+async function restoreWindowProfile(profileId) {
+  const profiles = await getWindowProfiles();
+  const profile = profiles.find((p) => p.id === profileId);
+  if (!profile) return false;
+  const currentWindows = await new Promise((r) => chrome.windows.getAll({ populate: false }, r));
+
+  for (let i = 0; i < profile.windows.length; i++) {
+    const pw = profile.windows[i];
+    if (i < currentWindows.length) {
+      try {
+        await new Promise((r) => chrome.windows.update(currentWindows[i].id, {
+          left: pw.left, top: pw.top, width: pw.width, height: pw.height, state: pw.state
+        }, r));
+      } catch {}
+    }
+  }
+  logActivity("windowProfile:restore", { name: profile.name });
+  return true;
+}
+
+/* ── Feature 15: Predictive Preload ── */
+
+async function recordVisitPattern(url) {
+  if (!settingsCache.featurePredictivePreload) return;
+  try {
+    const now = new Date();
+    const hour = now.getHours();
+    const day = now.getDay();
+    const data = await chrome.storage.local.get({ [PRELOAD_PATTERNS_KEY]: {} });
+    const patterns = data[PRELOAD_PATTERNS_KEY] || {};
+    const domain = getDomainFromUrl(url, { collapseSubdomains: true });
+    const key = `${domain}:${day}:${hour}`;
+    patterns[key] = (patterns[key] || 0) + 1;
+    await chrome.storage.local.set({ [PRELOAD_PATTERNS_KEY]: patterns });
+  } catch {}
+}
+
+async function getPredictedTabs() {
+  const now = new Date();
+  const hour = now.getHours();
+  const day = now.getDay();
+  const data = await chrome.storage.local.get({ [PRELOAD_PATTERNS_KEY]: {} });
+  const patterns = data[PRELOAD_PATTERNS_KEY] || {};
+  const suggestions = [];
+
+  for (const [key, count] of Object.entries(patterns)) {
+    const [domain, d, h] = key.split(":");
+    if (Number(d) === day && Number(h) === hour && count >= 3) {
+      suggestions.push({ domain, count });
+    }
+  }
+  return suggestions.sort((a, b) => b.count - a.count).slice(0, 5);
+}
+
+/* ── Feature 16: AI Tab Clustering ── */
+
+async function aiClusterTabs() {
+  const tabs = await tabsQuery({});
+  const webTabs = tabs.filter((t) => isWebUrl(t.url || t.pendingUrl));
+
+  // Check if AI API is available (Chrome built-in AI)
+  if (typeof self.ai === "undefined" || !self.ai?.languageModel) {
+    // Fallback: simple domain-based clustering
+    return domainBasedClustering(webTabs);
+  }
+
+  try {
+    const session = await self.ai.languageModel.create();
+    const titles = webTabs.map((t) => `${t.id}: ${t.title || t.url}`).join("\n");
+    const prompt = `Group these browser tabs into 3-6 topic clusters. Return JSON: {"clusters":[{"name":"Topic","tabIds":[1,2]}]}\n\n${titles}`;
+    const result = await session.prompt(prompt);
+    session.destroy();
+    const parsed = JSON.parse(result);
+    return parsed.clusters || [];
+  } catch (err) {
+    log("aiClustering:error", err);
+    return domainBasedClustering(webTabs);
+  }
+}
+
+function domainBasedClustering(tabs) {
+  const clusters = new Map();
+  for (const t of tabs) {
+    const domain = getDomainFromUrl(t.url || t.pendingUrl, { collapseSubdomains: true });
+    if (!clusters.has(domain)) clusters.set(domain, { name: domain, tabIds: [] });
+    clusters.get(domain).tabIds.push(t.id);
+  }
+  return Array.from(clusters.values()).filter((c) => c.tabIds.length >= 2);
+}
+
+/* ── Alarm scheduling ── */
+
+function scheduleCloseOldTabs(enabled) {
+  if (!enabled) { chrome.alarms.clear(CLOSE_OLD_TABS_ALARM); return; }
+  chrome.alarms.create(CLOSE_OLD_TABS_ALARM, { periodInMinutes: 1440 });
+}
+
+function scheduleOldTabs(enabled) {
+  if (!enabled) { chrome.alarms.clear(OLD_TABS_ALARM); return; }
+  chrome.alarms.create(OLD_TABS_ALARM, { periodInMinutes: 1440 });
+}
+
+function scheduleAnalytics(enabled) {
+  if (!enabled) { chrome.alarms.clear(ANALYTICS_ALARM); return; }
+  chrome.alarms.create(ANALYTICS_ALARM, { periodInMinutes: 1440 });
+}
+
+async function refreshSchedules() {
+  const closeSettings = getCloseOldTabsSettings();
+  scheduleCloseOldTabs(closeSettings.enabled);
+  scheduleOldTabs(settingsCache.oldTabsEnabled);
+  scheduleSnoozeAlarmIfNeeded();
+  scheduleAnalytics(settingsCache.analyticsEnabled);
+}
+
+/* ── Event listeners ── */
+
+chrome.runtime.onInstalled.addListener(async () => {
+  await refreshSettingsCache();
+  await refreshSchedules();
+  await ensureDailySnapshot();
+  setupContextMenus();
+});
+
+function setupContextMenus() {
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: "tabula-read-later",
+      title: t("context_reading_queue"),
+      contexts: ["page", "link"]
+    });
+  });
+}
+
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (info.menuItemId === "tabula-read-later") {
+    const url = info.linkUrl || info.pageUrl || (tab && (tab.url || tab.pendingUrl));
+    const title = tab?.title || url;
+    if (url) await addToReadingQueue(url, title);
+  }
+});
+
+chrome.runtime.onStartup.addListener(async () => {
+  await refreshSettingsCache();
+  await refreshSchedules();
+  await ensureDailySnapshot();
+});
+
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName !== "local") return;
+  const watched = [
+    "closeOldTabsEnabled", "closeOldTabsDays", "closeOldTabsIncludePinned",
+    "closeOldTabsExcludeDomains", "cleanupEnabled", "cleanupDays",
+    "cleanupIncludePinned", "cleanupExcludeDomains", "oldTabsEnabled",
+    "oldTabsDays", "oldTabsGroupTitle", "oldTabsGroupColor", "oldTabsCollapse",
+    "oldTabsDiscard", "oldTabsIncludePinned", "autoGroupEnabled", "autoGroupRules",
+    "focusExistingEnabled", "focusExistingMatchMode", "focusExistingIncludePinned",
+    "duplicatesAutoCloseEnabled", "duplicatesAutoCloseIncludePinned",
+    "duplicatesMatchMode", "analyticsEnabled",
+    "featureDomainBudget", "featureReadingQueue", "featureClosedHistory",
+    "featureActivityLog", "featurePinnedGuardian", "featureRegexAutoGroup",
+    "featureHeatmap", "featureSmartSuggestions", "featureDiscardManager",
+    "featureDependencyGraph", "featureWorkspaces", "featureWindowProfiles",
+    "featurePredictivePreload", "featureAiClustering",
+    "domainBudgets", "domainBudgetDefault", "language"
+  ];
+  if (watched.some((key) => changes[key])) {
+    refreshSettingsCache().then(async () => {
+      await refreshSchedules();
+      await ensureDailySnapshot();
+      setupContextMenus();
+    });
+  }
+});
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === CLOSE_OLD_TABS_ALARM) runCloseOldTabs();
+  if (alarm.name === OLD_TABS_ALARM) runOldTabsGrouping();
+  if (alarm.name === SNOOZE_ALARM) restoreDueSnoozes();
+  if (alarm.name === ANALYTICS_ALARM) ensureDailySnapshot();
+});
+
+chrome.tabs.onCreated.addListener((tab) => {
+  if (!tab || !tab.id) return;
+  markRecent(recentlyCreatedTabs, tab.id, 15000);
+  enforceDomainBudget(tab);
+  recordHeatmapEvent();
+  recordVisitPattern(tab.url || tab.pendingUrl || "");
+  logActivity("tab:created", { tabId: tab.id, url: tab.url || tab.pendingUrl });
+  scheduleSortByDomain();
+});
+
+chrome.tabs.onRemoved.addListener((tabId, removeInfo) => {
+  recordClosedTab(tabId, removeInfo);
+  logActivity("tab:closed", { tabId, windowId: removeInfo.windowId });
+});
+
+/* ── Feature 1: Keyboard Shortcuts ── */
+chrome.commands.onCommand.addListener(async (command) => {
+  if (!settingsCache.featureKeyboardShortcuts) return;
+  if (command === "close-duplicates") {
+    const tabs = await tabsQuery({});
+    const seen = new Map();
+    const toClose = [];
+    for (const t of tabs) {
+      const key = normalizeUrl(t.url || t.pendingUrl, settingsCache.duplicatesMatchMode);
+      if (!key) continue;
+      if (seen.has(key)) toClose.push(t.id);
+      else seen.set(key, t.id);
+    }
+    if (toClose.length) chrome.tabs.remove(toClose);
+    logActivity("shortcut:closeDuplicates", { closed: toClose.length });
+  } else if (command === "snooze-tab") {
+    await createSnoozeFromTab(settingsCache.snoozeDefaultHours || 24);
+  } else if (command === "toggle-dashboard") {
+    chrome.tabs.create({ url: chrome.runtime.getURL("dashboard.html") });
+  } else if (command === "add-to-reading-queue") {
+    const tabs = await tabsQuery({ active: true, currentWindow: true });
+    const tab = tabs[0];
+    if (tab) await addToReadingQueue(tab.url || tab.pendingUrl, tab.title);
+  }
+});
+
+/* ── Feature 2: Omnibox Tab Search ── */
+chrome.omnibox.onInputChanged.addListener(async (text, suggest) => {
+  if (!settingsCache.featureOmniboxSearch) return;
+  const tabs = await tabsQuery({});
+  const matches = tabs.filter((t) => {
+    const title = t.title || "";
+    const url = t.url || t.pendingUrl || "";
+    return fuzzyMatch(text, title) || fuzzyMatch(text, url);
+  }).slice(0, 6);
+
+  suggest(matches.map((t) => ({
+    content: String(t.id),
+    description: `${t.title || t("untitled")} — ${t.url || ""}`
+  })));
+});
+
+chrome.omnibox.onInputEntered.addListener(async (text) => {
+  const tabId = parseInt(text, 10);
+  if (!isNaN(tabId)) {
+    try {
+      const tab = await new Promise((r) => chrome.tabs.get(tabId, r));
+      if (tab) {
+        await chrome.windows.update(tab.windowId, { focused: true });
+        await updateTab(tab.id, { active: true });
+      }
+    } catch {}
+  }
+});
+
+/* ── Feature 12: Dependency Graph via webNavigation ── */
+chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
+  recordNavigation(details);
+});
+
+/* ── Debounced tab update handler ── */
+
+const pendingTabUpdates = new Map();
+let tabUpdateTimer = null;
+
+async function processPendingTabUpdates() {
+  const entries = Array.from(pendingTabUpdates.values());
+  pendingTabUpdates.clear();
+  tabUpdateTimer = null;
+
+  for (const tab of entries) {
+    try {
+      if (isSuppressed(tab.id)) continue;
+      const focused = await handleFocusExisting(tab);
+      if (focused) continue;
+      const closed = await handleDuplicateNavigation(tab);
+      if (closed) continue;
+      await applyAutoGroupRules(tab);
+    } catch (err) {
+      log("tabUpdate:handler-error", { tabId: tab.id, error: err });
+    }
+  }
+  scheduleSortByDomain();
+}
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (!tab || !tab.id) return;
+  cacheTabForClosure(tab);
+  trackPinnedState(tab);
+  checkPinnedGuardian(tabId, changeInfo, tab);
+  if (changeInfo.url) {
+    if (isSuppressed(tab.id)) return;
+    pendingTabUpdates.set(tabId, tab);
+    if (tabUpdateTimer) clearTimeout(tabUpdateTimer);
+    tabUpdateTimer = setTimeout(processPendingTabUpdates, 200);
+  }
+});
+
+/* ── Message handler ── */
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (!message) return;
+
+  if (message.type === "closeOldTabs:run") {
+    runCloseOldTabs(message.rule);
+    sendResponse({ ok: true });
+    return;
+  }
+
+  if (message.type === "oldTabs:run") {
+    runOldTabsGrouping();
+    sendResponse({ ok: true });
+    return;
+  }
+
+  if (message.type === "autoGroup:applyAll") {
+    applyRulesToAllTabs().then(() => sendResponse({ ok: true }));
+    return true;
+  }
+
+  if (message.type === "tabs:suppress") {
+    suppressTabs(message.tabIds, Number(message.ttlMs) || 10000);
+    sendResponse({ ok: true });
+    return;
+  }
+
+  if (message.type === "snooze:create") {
+    const hours = Math.max(1, Number(message.hours) || 1);
+    if (message.scope === "window") {
+      createSnoozeFromWindow(hours).then((snooze) => sendResponse({ ok: true, snooze }));
+      return true;
+    }
+    createSnoozeFromTab(hours).then((snooze) => sendResponse({ ok: true, snooze }));
+    return true;
+  }
+
+  if (message.type === "snooze:restore") {
+    getSnoozes().then(async (snoozes) => {
+      const target = snoozes.find((item) => item.id === message.id);
+      if (!target) { sendResponse({ ok: false }); return; }
+      await restoreSnooze(target);
+      const remaining = snoozes.filter((item) => item.id !== message.id);
+      await setSnoozes(remaining);
+      scheduleSnoozeAlarmIfNeeded();
+      sendResponse({ ok: true });
+    });
+    return true;
+  }
+
+  if (message.type === "snooze:delete") {
+    getSnoozes().then(async (snoozes) => {
+      const remaining = snoozes.filter((item) => item.id !== message.id);
+      await setSnoozes(remaining);
+      scheduleSnoozeAlarmIfNeeded();
+      sendResponse({ ok: true });
+    });
+    return true;
+  }
+
+  if (message.type === "snooze:list") {
+    getSnoozes().then((snoozes) => sendResponse({ ok: true, snoozes }));
+    return true;
+  }
+
+  if (message.type === "analytics:increment") {
+    incrementAnalytics(message.key, message.delta || 1);
+    sendResponse({ ok: true });
+    return;
+  }
+
+  if (message.type === "analytics:snapshot") {
+    computeAnalyticsSnapshot()
+      .then((snapshot) => upsertAnalyticsHistory(snapshot).then(() => snapshot))
+      .then((snapshot) => sendResponse({ ok: true, snapshot }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (message.type === "analytics:clear") {
+    chrome.storage.local.set({ [ANALYTICS_KEY]: {}, [ANALYTICS_HISTORY_KEY]: [] }, () => {
+      sendResponse({ ok: true });
+    });
+    return true;
+  }
+
+  /* ── Reading Queue messages ── */
+  if (message.type === "readingQueue:add") {
+    addToReadingQueue(message.url, message.title).then((item) => sendResponse({ ok: true, item }));
+    return true;
+  }
+  if (message.type === "readingQueue:remove") {
+    removeFromReadingQueue(message.id).then(() => sendResponse({ ok: true }));
+    return true;
+  }
+  if (message.type === "readingQueue:list") {
+    getReadingQueue().then((queue) => sendResponse({ ok: true, queue }));
+    return true;
+  }
+
+  /* ── Closed History messages ── */
+  if (message.type === "closedHistory:list") {
+    chrome.storage.local.get({ [CLOSED_HISTORY_KEY]: [] }, (data) => {
+      sendResponse({ ok: true, history: data[CLOSED_HISTORY_KEY] || [] });
+    });
+    return true;
+  }
+  if (message.type === "closedHistory:restore") {
+    chrome.storage.local.get({ [CLOSED_HISTORY_KEY]: [] }, async (data) => {
+      const history = data[CLOSED_HISTORY_KEY] || [];
+      const entry = history.find((h) => h.id === message.id);
+      if (entry && entry.url) {
+        await createTab({ url: entry.url });
+        const remaining = history.filter((h) => h.id !== message.id);
+        await chrome.storage.local.set({ [CLOSED_HISTORY_KEY]: remaining });
+      }
+      sendResponse({ ok: true });
+    });
+    return true;
+  }
+  if (message.type === "closedHistory:clear") {
+    chrome.storage.local.set({ [CLOSED_HISTORY_KEY]: [] }, () => sendResponse({ ok: true }));
+    return true;
+  }
+
+  /* ── Activity Log messages ── */
+  if (message.type === "activityLog:list") {
+    chrome.storage.local.get({ [ACTIVITY_LOG_KEY]: [] }, (data) => {
+      sendResponse({ ok: true, log: data[ACTIVITY_LOG_KEY] || [] });
+    });
+    return true;
+  }
+  if (message.type === "activityLog:clear") {
+    chrome.storage.local.set({ [ACTIVITY_LOG_KEY]: [] }, () => sendResponse({ ok: true }));
+    return true;
+  }
+
+  /* ── Domain Budget messages ── */
+  if (message.type === "domainBudget:set") {
+    const budgets = { ...settingsCache.domainBudgets };
+    if (message.limit > 0) budgets[message.domain] = message.limit;
+    else delete budgets[message.domain];
+    saveSettings({ domainBudgets: budgets }).then(() => {
+      settingsCache.domainBudgets = budgets;
+      sendResponse({ ok: true });
+    });
+    return true;
+  }
+
+  /* ── Workspace messages ── */
+  if (message.type === "workspace:save") {
+    saveWorkspace(message.name).then((ws) => sendResponse({ ok: true, workspace: ws }));
+    return true;
+  }
+  if (message.type === "workspace:restore") {
+    restoreWorkspace(message.id).then((ok) => sendResponse({ ok }));
+    return true;
+  }
+  if (message.type === "workspace:list") {
+    getWorkspaces().then((workspaces) => sendResponse({ ok: true, workspaces }));
+    return true;
+  }
+  if (message.type === "workspace:delete") {
+    deleteWorkspace(message.id).then(() => sendResponse({ ok: true }));
+    return true;
+  }
+
+  /* ── Window Profile messages ── */
+  if (message.type === "windowProfile:save") {
+    saveWindowProfile(message.name).then((p) => sendResponse({ ok: true, profile: p }));
+    return true;
+  }
+  if (message.type === "windowProfile:restore") {
+    restoreWindowProfile(message.id).then((ok) => sendResponse({ ok }));
+    return true;
+  }
+  if (message.type === "windowProfile:list") {
+    getWindowProfiles().then((profiles) => sendResponse({ ok: true, profiles }));
+    return true;
+  }
+
+  /* ── Discard Manager messages ── */
+  if (message.type === "discard:run") {
+    discardTabs(message.tabIds || []).then((results) => sendResponse({ ok: true, results }));
+    return true;
+  }
+
+  /* ── Dependency Graph messages ── */
+  if (message.type === "dependencyGraph:get") {
+    sendResponse({ ok: true, graph: getDependencyGraph() });
+    return;
+  }
+
+  /* ── Smart Suggestions messages ── */
+  if (message.type === "suggestions:get") {
+    computeSuggestions().then((suggestions) => sendResponse({ ok: true, suggestions }));
+    return true;
+  }
+
+  /* ── Predictive Preload messages ── */
+  if (message.type === "predictivePreload:get") {
+    getPredictedTabs().then((predictions) => sendResponse({ ok: true, predictions }));
+    return true;
+  }
+
+  /* ── AI Clustering messages ── */
+  if (message.type === "aiCluster:run") {
+    aiClusterTabs().then((clusters) => sendResponse({ ok: true, clusters }));
+    return true;
+  }
+
+  /* ── Heatmap messages ── */
+  if (message.type === "heatmap:get") {
+    chrome.storage.local.get({ [HEATMAP_KEY]: {} }, (data) => {
+      sendResponse({ ok: true, heatmap: data[HEATMAP_KEY] || {} });
+    });
+    return true;
+  }
+});
+
+// Warm settings/i18n cache for worker restarts triggered by messages.
+refreshSettingsCache();

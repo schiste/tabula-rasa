@@ -1,0 +1,60 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title data-i18n="page_title_features">Tabula Rasa Features</title>
+    <link rel="stylesheet" href="settings.css" />
+    <script src="theme.js"></script>
+  </head>
+  <body>
+    <header data-ui="features-header">
+      <div>
+        <h1 data-i18n="nav_features">Features</h1>
+        <p class="subtitle" data-i18n="subtitle_features">Always up to date, generated from the registry.</p>
+      </div>
+      <div class="header-actions">
+        <a class="header-link" href="dashboard.html" data-i18n="nav_dashboard">Dashboard</a>
+        <a class="header-link" href="settings.html" data-i18n="nav_settings">Settings</a>
+        <span class="header-link current" aria-current="page" data-i18n="nav_features">Features</span>
+        <a class="header-link" href="analytics.html" data-i18n="nav_analytics">Analytics</a>
+        <a class="header-link" href="reading-queue.html" data-i18n="nav_reading_queue">Reading Queue</a>
+        <a class="header-link" href="activity.html" data-i18n="nav_activity">Activity</a>
+      </div>
+    </header>
+
+    <main>
+      <section class="panel">
+        <h2 data-i18n="label_search_features">Search</h2>
+        <div class="panel-body">
+          <div class="panel-row">
+            <label class="field">
+              <span data-i18n="label_search_features">Filter</span>
+              <input id="feature-search" type="search" data-i18n-placeholder="label_search_features" placeholder="Search features, tags, settings..." />
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2 data-i18n="features_catalog">Feature catalog</h2>
+        <div class="panel-body">
+          <div id="feature-list" class="panel-list"></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2 data-i18n="features_settings_ref">Settings reference</h2>
+        <div class="panel-body">
+          <div id="settings-docs" class="panel-list"></div>
+        </div>
+      </section>
+    </main>
+
+    <script src="feature-registry.js"></script>
+    <script src="settings.js"></script>
+    <script src="i18n.js"></script>
+    <script src="shared.js"></script>
+    <script src="features.js"></script>
+  </body>
+</html>

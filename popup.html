@@ -3,24 +3,58 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Tabula Rasa</title>
+    <title data-i18n="app_name">Tabula Rasa</title>
     <link rel="stylesheet" href="popup.css" />
+    <script src="theme.js"></script>
   </head>
   <body>
     <header>
-      <h1>Tabula Rasa</h1>
-      <div class="actions">
-        <button id="refresh">Refresh</button>
-        <button id="open-dashboard">Open Dashboard</button>
-      </div>
+      <h1 data-i18n="app_name">Tabula Rasa</h1>
+      <span id="tab-count" class="tab-count"></span>
     </header>
 
-    <section>
-      <h2>Oldest Domains</h2>
-      <div id="domain-list" class="list"></div>
-      <p class="hint">Showing oldest last-accessed domains across all windows.</p>
+    <nav class="action-grid">
+      <button id="action-close-duplicates" class="action-tile" data-ui="action-close-duplicates" data-i18n-tooltip="popup_tip_close_duplicates" data-tooltip="Close duplicate tabs, keeping the most recent copy">
+        <span class="tile-icon">⊘</span>
+        <span class="tile-label" data-i18n="popup_tile_close_duplicates">Close duplicates</span>
+      </button>
+      <button id="action-snooze" class="action-tile" data-ui="action-snooze" data-i18n-tooltip="popup_tip_snooze" data-tooltip="Close this tab and reopen it later">
+        <span class="tile-icon">⏳</span>
+        <span class="tile-label" data-i18n="popup_tile_snooze">Snooze tab</span>
+      </button>
+      <button id="action-discard" class="action-tile" data-ui="action-discard" data-i18n-tooltip="popup_tip_discard" data-tooltip="Unload inactive tabs to free memory">
+        <span class="tile-icon">💤</span>
+        <span class="tile-label" data-i18n="popup_tile_discard">Free memory</span>
+      </button>
+      <button id="action-save-session" class="action-tile" data-ui="action-save-session" data-i18n-tooltip="popup_tip_save_session" data-tooltip="Save all open tabs as a session to restore later">
+        <span class="tile-icon">💾</span>
+        <span class="tile-label" data-i18n="popup_tile_save_session">Save session</span>
+      </button>
+      <button id="action-sort-domain" class="action-tile" data-ui="action-sort-domain" data-i18n-tooltip="popup_tip_sort_domain" data-tooltip="Reorder ungrouped tabs so same-domain tabs sit together">
+        <span class="tile-icon">↕</span>
+        <span class="tile-label" data-i18n="popup_tile_sort_domain">Sort by site</span>
+      </button>
+      <button id="action-group-old" class="action-tile" data-ui="action-group-old" data-i18n-tooltip="popup_tip_group_old" data-tooltip="Move stale tabs into a collapsed group">
+        <span class="tile-icon">📂</span>
+        <span class="tile-label" data-i18n="popup_tile_group_old">Group old</span>
+      </button>
+    </nav>
+
+    <div id="action-feedback" class="feedback" hidden></div>
+
+    <section class="reading-queue">
+      <h2 data-i18n="popup_reading_queue">Reading Queue</h2>
+      <ul id="reading-list" class="reading-list"></ul>
+      <p id="reading-empty" class="reading-empty" hidden data-i18n="popup_reading_empty">Queue is empty</p>
+      <button id="action-read-later" class="read-later-btn" data-i18n="popup_action_read_later">+ Read later</button>
     </section>
 
+    <footer>
+      <button id="open-dashboard" class="dashboard-link" data-i18n="btn_open_dashboard">Open Dashboard</button>
+    </footer>
+
+    <script src="settings.js"></script>
+    <script src="i18n.js"></script>
     <script src="shared.js"></script>
     <script src="popup.js"></script>
   </body>

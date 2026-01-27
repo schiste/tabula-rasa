@@ -1,0 +1,292 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title data-i18n="page_title_settings">Tabula Rasa Settings</title>
+    <link rel="stylesheet" href="settings.css" />
+    <script src="theme.js"></script>
+  </head>
+  <body>
+    <header data-ui="settings-header">
+      <div>
+        <h1 data-i18n="nav_settings">Settings</h1>
+        <p class="subtitle" data-i18n="subtitle_settings">Local-only controls for sessions, automation, and privacy-focused tab rules.</p>
+      </div>
+      <div class="header-actions">
+        <a class="header-link" href="dashboard.html" data-i18n="nav_dashboard">Dashboard</a>
+        <span class="header-link current" aria-current="page" data-i18n="nav_settings">Settings</span>
+        <a class="header-link" href="features.html" data-i18n="nav_features">Features</a>
+        <a class="header-link" href="analytics.html" data-i18n="nav_analytics">Analytics</a>
+        <a class="header-link" href="reading-queue.html" data-i18n="nav_reading_queue">Reading Queue</a>
+        <a class="header-link" href="activity.html" data-i18n="nav_activity">Activity</a>
+      </div>
+    </header>
+
+    <main>
+      <!-- ─── 1. General ─── -->
+      <section class="panel" data-ui="appearance-panel">
+        <h2 data-i18n="settings_general">General</h2>
+        <div class="panel-body">
+          <div class="panel-row">
+            <label class="field">
+              <span data-i18n="settings_theme">Theme</span>
+              <select id="theme-select">
+                <option value="system" data-i18n="theme_system">System</option>
+                <option value="light" data-i18n="theme_light">Light</option>
+                <option value="dark" data-i18n="theme_dark">Dark</option>
+              </select>
+            </label>
+            <label class="field">
+              <span data-i18n="settings_language">Language</span>
+              <select id="language-select">
+              </select>
+              <span class="field-note" data-i18n="language_machine_generated">Machine-generated translations</span>
+            </label>
+          </div>
+          <div class="panel-row">
+            <label class="field toggle">
+              <input id="read-later-close-tab" type="checkbox" data-ui="read-later-close-tab" />
+              <span data-i18n="label_read_later_close_tab">Close tab after adding to queue</span>
+            </label>
+            <label class="field toggle" data-ui="pinned-guardian-field">
+              <input id="pinned-guardian-enabled" type="checkbox" data-ui="pinned-guardian-enabled" data-i18n-tooltip="tooltip_pinned_guardian" data-tooltip="Detect when a pinned tab is accidentally unpinned and offer to re-pin it" data-tooltip-pos="bottom" />
+              <span data-i18n="label_pinned_guardian_auto">Re-pin accidentally unpinned tabs</span>
+            </label>
+            <label class="field toggle" data-ui="auto-sort-domain-field">
+              <input id="auto-sort-domain-enabled" type="checkbox" data-ui="auto-sort-domain-enabled" data-i18n-tooltip="tooltip_auto_sort_domain" data-tooltip="Automatically reorder ungrouped tabs so same-domain tabs sit together" data-tooltip-pos="bottom" />
+              <span data-i18n="label_auto_sort_domain">Reorder ungrouped tabs by domain</span>
+            </label>
+            <label class="field toggle" data-ui="analytics-enabled-field">
+              <input id="analytics-enabled" type="checkbox" data-ui="analytics-enabled" data-i18n-tooltip="tooltip_analytics_enable" data-tooltip="Track local-only usage stats like tabs opened, closed, snoozed" data-tooltip-pos="bottom" />
+              <span data-i18n="label_enable_analytics">Enable analytics counters</span>
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <!-- ─── 2. Duplicates ─── -->
+      <section class="panel" data-ui="focus-duplicates-panel">
+        <h2 data-i18n="settings_duplicates">Duplicates</h2>
+        <div class="panel-body">
+          <h3 class="panel-section-title" data-i18n="settings_sub_automation">Automation</h3>
+          <div class="panel-row">
+            <label class="field toggle" data-ui="focus-existing-enabled-field">
+              <input id="focus-existing-enabled" type="checkbox" data-ui="focus-existing-enabled" data-i18n-tooltip="tooltip_focus_existing" data-tooltip="Switch to the existing tab instead of opening a duplicate" data-tooltip-pos="bottom" />
+              <span data-i18n="label_focus_existing">Focus existing tab when a new duplicate opens</span>
+            </label>
+            <label class="field" data-ui="focus-match-mode-field">
+              <span data-i18n="label_match_mode">Match mode</span>
+              <select id="focus-match-mode" data-ui="focus-match-mode">
+                <option value="exact" data-i18n="opt_exact">Exact</option>
+                <option value="ignoreHash" data-i18n="opt_ignore_hash">Ignore hash</option>
+                <option value="ignoreQuery" data-i18n="opt_ignore_query">Ignore query</option>
+                <option value="ignoreTracking" data-i18n="opt_ignore_tracking">Ignore tracking</option>
+              </select>
+            </label>
+            <label class="field toggle" data-ui="focus-include-pinned-field">
+              <input id="focus-include-pinned" type="checkbox" data-ui="focus-include-pinned" data-i18n-tooltip="tooltip_close_pinned_dup" data-tooltip="Also close pinned tabs when deduplicating" data-tooltip-pos="bottom" />
+              <span data-i18n="label_close_pinned_duplicates">Close pinned duplicates</span>
+            </label>
+          </div>
+          <div class="panel-row">
+            <label class="field toggle" data-ui="dup-auto-enabled-field">
+              <input id="dup-auto-enabled" type="checkbox" data-ui="dup-auto-enabled" data-i18n-tooltip="tooltip_dup_auto_close" data-tooltip="Automatically close the duplicate when you navigate to a URL that's already open" data-tooltip-pos="bottom" />
+              <span data-i18n="label_dup_auto_close">Close duplicates when navigating to an already-open tab</span>
+            </label>
+            <label class="field" data-ui="dup-match-mode-field">
+              <span data-i18n="label_match_mode">Match mode</span>
+              <select id="dup-match-mode" data-ui="dup-match-mode">
+                <option value="exact" data-i18n="opt_exact">Exact</option>
+                <option value="ignoreHash" data-i18n="opt_ignore_hash">Ignore hash</option>
+                <option value="ignoreQuery" data-i18n="opt_ignore_query">Ignore query</option>
+                <option value="ignoreTracking" data-i18n="opt_ignore_tracking">Ignore tracking</option>
+              </select>
+            </label>
+            <label class="field toggle" data-ui="dup-auto-include-pinned-field">
+              <input id="dup-auto-include-pinned" type="checkbox" data-ui="dup-auto-include-pinned" />
+              <span data-i18n="label_close_pinned_duplicates">Close pinned duplicates</span>
+            </label>
+          </div>
+
+          <hr class="panel-divider" />
+          <h3 class="panel-section-title" data-i18n="settings_sub_manual">Manual</h3>
+          <div class="panel-row">
+            <label class="field toggle" data-ui="dup-include-pinned-field">
+              <input id="dup-include-pinned" type="checkbox" data-ui="dup-include-pinned" />
+              <span data-i18n="label_include_pinned">Include pinned</span>
+            </label>
+            <button id="dup-close-newest" class="btn-danger" data-ui="dup-close-newest" data-i18n-tooltip="tooltip_keep_newest" data-tooltip="Keep the most recently accessed copy of each URL" data-i18n="btn_close_keep_newest">
+              Close duplicates (keep newest)
+            </button>
+            <button id="dup-close-oldest" class="btn-danger" data-ui="dup-close-oldest" data-i18n-tooltip="tooltip_keep_oldest" data-tooltip="Keep the first-opened copy of each URL" data-i18n="btn_close_keep_oldest">
+              Close duplicates (keep oldest)
+            </button>
+          </div>
+          <div id="dup-list" class="panel-list" data-ui="dup-list"></div>
+        </div>
+      </section>
+
+      <!-- ─── 3. Tab Lifecycle ─── -->
+      <section class="panel" data-ui="snooze-panel">
+        <h2 data-i18n="settings_tab_lifecycle">Tab Lifecycle</h2>
+        <div class="panel-body">
+          <h3 class="panel-section-title" data-i18n="settings_sub_snooze">Snooze</h3>
+          <div class="panel-row">
+            <label class="field" data-ui="snooze-hours-field">
+              <span data-i18n="label_snooze_duration">Snooze duration (hours)</span>
+              <input id="snooze-hours" type="number" min="1" step="1" value="24" data-ui="snooze-hours" />
+            </label>
+            <button id="snooze-tab" data-ui="snooze-tab" data-i18n-tooltip="tooltip_snooze_tab" data-tooltip="Close the active tab and reopen it after the set duration" data-i18n="btn_snooze_tab">Snooze current tab</button>
+            <button id="snooze-window" data-ui="snooze-window" data-i18n-tooltip="tooltip_snooze_window" data-tooltip="Close all tabs in the current window and reopen them later" data-i18n="btn_snooze_window">Snooze current window</button>
+          </div>
+          <div id="snooze-list" class="panel-list" data-ui="snooze-list"></div>
+
+          <hr class="panel-divider" />
+          <h3 class="panel-section-title" data-i18n="settings_sub_group_old">Group old tabs</h3>
+          <div class="panel-row" data-ui="old-tabs-panel">
+            <label class="field toggle" data-ui="old-tabs-enabled-field">
+              <input id="old-tabs-enabled" type="checkbox" data-ui="old-tabs-enabled" data-i18n-tooltip="tooltip_old_tabs_enable" data-tooltip="Move stale tabs into a collapsed group" data-tooltip-pos="bottom" />
+              <span data-i18n="label_enable">Enable</span>
+            </label>
+            <label class="field" data-ui="old-tabs-days-field">
+              <span data-i18n="label_move_tabs_older_than">Move tabs older than</span>
+              <input id="old-tabs-days" type="number" min="1" step="1" value="2" data-ui="old-tabs-days" />
+              <span data-i18n="label_days">days</span>
+            </label>
+            <label class="field" data-ui="old-tabs-title-field">
+              <span data-i18n="label_group_name">Group name</span>
+              <input id="old-tabs-title" type="text" data-i18n-placeholder="placeholder_old_tabs_title" placeholder="Old tabs" data-ui="old-tabs-title" />
+            </label>
+            <label class="field" data-ui="old-tabs-color-field">
+              <span data-i18n="label_color">Color</span>
+              <select id="old-tabs-color" data-ui="old-tabs-color">
+                <option value="grey" data-i18n="opt_grey">Grey</option>
+                <option value="blue" data-i18n="opt_blue">Blue</option>
+                <option value="red" data-i18n="opt_red">Red</option>
+                <option value="yellow" data-i18n="opt_yellow">Yellow</option>
+                <option value="green" data-i18n="opt_green">Green</option>
+                <option value="pink" data-i18n="opt_pink">Pink</option>
+                <option value="purple" data-i18n="opt_purple">Purple</option>
+                <option value="cyan" data-i18n="opt_cyan">Cyan</option>
+                <option value="orange" data-i18n="opt_orange">Orange</option>
+              </select>
+            </label>
+          </div>
+          <div class="panel-row">
+            <label class="field toggle" data-ui="old-tabs-collapse-field">
+              <input id="old-tabs-collapse" type="checkbox" data-ui="old-tabs-collapse" data-i18n-tooltip="tooltip_old_tabs_collapse" data-tooltip="Auto-collapse the group to reduce visual clutter" data-tooltip-pos="bottom" />
+              <span data-i18n="label_collapse_group">Collapse group</span>
+            </label>
+            <label class="field toggle" data-ui="old-tabs-discard-field">
+              <input id="old-tabs-discard" type="checkbox" data-ui="old-tabs-discard" data-i18n-tooltip="tooltip_old_tabs_discard" data-tooltip="Unload tab contents from RAM but keep the tab open" data-tooltip-pos="bottom" />
+              <span data-i18n="label_discard_tabs">Discard tabs (save memory)</span>
+            </label>
+            <label class="field toggle" data-ui="old-tabs-include-pinned-field">
+              <input id="old-tabs-include-pinned" type="checkbox" data-ui="old-tabs-include-pinned" />
+              <span data-i18n="label_include_pinned">Include pinned</span>
+            </label>
+            <button id="old-tabs-run" data-ui="old-tabs-run" data-i18n-tooltip="tooltip_old_tabs_run" data-tooltip="Move old tabs into a group right now" data-i18n="btn_run_now">Run now</button>
+          </div>
+
+          <hr class="panel-divider" />
+          <h3 class="panel-section-title" data-i18n="settings_sub_auto_close">Auto close old tabs</h3>
+          <div class="panel-row" data-ui="cleanup-panel">
+            <label class="field toggle" data-ui="close-old-enabled-field">
+              <input id="close-old-enabled" type="checkbox" data-ui="close-old-enabled" data-i18n-tooltip="tooltip_close_old_enable" data-tooltip="Permanently close tabs that haven't been accessed in a while" data-tooltip-pos="bottom" />
+              <span data-i18n="label_enable">Enable</span>
+            </label>
+            <label class="field" data-ui="close-old-days-field">
+              <span data-i18n="label_close_tabs_older_than">Close tabs older than</span>
+              <input id="close-old-days" type="number" min="1" step="1" value="7" data-ui="close-old-days" />
+              <span data-i18n="label_days">days</span>
+            </label>
+            <label class="field toggle" data-ui="close-old-include-pinned-field">
+              <input id="close-old-include-pinned" type="checkbox" data-ui="close-old-include-pinned" />
+              <span data-i18n="label_include_pinned">Include pinned</span>
+            </label>
+          </div>
+          <div class="panel-row">
+            <label class="field" data-ui="close-old-exclude-field">
+              <span data-i18n="label_exclude_domains">Exclude domains</span>
+              <input id="close-old-exclude" type="text" data-i18n-placeholder="placeholder_exclude_domains" placeholder="example.com, foo.bar" data-ui="close-old-exclude" />
+            </label>
+            <button id="close-old-run" data-ui="close-old-run" data-i18n-tooltip="tooltip_close_old_run" data-tooltip="Close old tabs right now based on current settings" data-i18n="btn_run_now">Run now</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ─── 4. Organization ─── -->
+      <section class="panel" data-ui="sessions-panel">
+        <h2 data-i18n="settings_organization">Organization</h2>
+        <div class="panel-body">
+          <h3 class="panel-section-title" data-i18n="settings_sub_sessions">Sessions</h3>
+          <div class="panel-row">
+            <input id="session-name" type="text" data-i18n-placeholder="placeholder_session_name" placeholder="Session name" data-ui="session-name" />
+            <button id="save-session" data-ui="save-session" data-i18n-tooltip="tooltip_save_session" data-tooltip="Save all open tabs as a named session" data-tooltip-pos="bottom" data-i18n="btn_save_session">Save session</button>
+          </div>
+          <div id="session-list" class="panel-list" data-ui="session-list"></div>
+
+          <hr class="panel-divider" />
+          <h3 class="panel-section-title" data-i18n="settings_sub_workspaces">Workspaces</h3>
+          <div class="panel-row" data-ui="workspaces-panel">
+            <input id="workspace-name" type="text" data-i18n-placeholder="placeholder_workspace_name" placeholder="Workspace name" data-ui="workspace-name" />
+            <button id="workspace-save" data-ui="workspace-save" data-i18n-tooltip="tooltip_workspace_save" data-tooltip="Save all tabs in the current window as a workspace" data-i18n="btn_save_workspace">Save current window</button>
+          </div>
+          <div id="workspace-list" class="panel-list" data-ui="workspace-list"></div>
+
+          <hr class="panel-divider" />
+          <h3 class="panel-section-title" data-i18n="settings_sub_auto_group">Auto grouping rules</h3>
+          <div class="panel-row" data-ui="auto-group-panel">
+            <label class="field toggle" data-ui="auto-group-enabled-field">
+              <input id="auto-group-enabled" type="checkbox" data-ui="auto-group-enabled" data-i18n-tooltip="tooltip_auto_group_enable" data-tooltip="Automatically group new tabs matching your rules" data-tooltip-pos="bottom" />
+              <span data-i18n="label_enable_auto_grouping">Enable auto grouping</span>
+            </label>
+            <button id="auto-group-add" data-ui="auto-group-add" data-i18n-tooltip="tooltip_auto_group_add" data-tooltip="Create a new grouping rule" data-i18n="btn_add_rule">Add rule</button>
+            <button id="auto-group-apply" data-ui="auto-group-apply" data-i18n-tooltip="tooltip_auto_group_apply" data-tooltip="Run all rules against every open tab now" data-i18n="btn_apply_all">Apply to all tabs</button>
+          </div>
+          <div id="auto-group-list" class="panel-list" data-ui="auto-group-list"></div>
+
+          <hr class="panel-divider" />
+          <h3 class="panel-section-title" data-i18n="settings_sub_domain_budgets">Domain budgets</h3>
+          <div class="panel-row" data-ui="domain-budget-panel">
+            <label class="field" data-ui="budget-default-field">
+              <span data-i18n="label_default_max_tabs">Default max tabs per domain (0 = unlimited)</span>
+              <input id="budget-default" type="number" min="0" step="1" value="0" data-ui="budget-default" />
+            </label>
+          </div>
+          <div class="panel-row">
+            <input id="budget-domain" type="text" data-i18n-placeholder="placeholder_domain" placeholder="example.com" data-ui="budget-domain" />
+            <input id="budget-limit" type="number" min="1" step="1" value="5" data-ui="budget-limit" />
+            <button id="budget-add" data-ui="budget-add" data-i18n-tooltip="tooltip_budget_add" data-tooltip="Set a max tab limit for this domain" data-i18n="btn_add_budget">Add budget</button>
+          </div>
+          <div id="budget-list" class="panel-list" data-ui="budget-list"></div>
+        </div>
+      </section>
+
+      <!-- ─── 5. Data ─── -->
+      <section class="panel" data-ui="export-panel">
+        <h2 data-i18n="settings_data">Data</h2>
+        <div class="panel-body">
+          <div class="panel-row">
+            <button id="export-data" data-ui="export-data" data-i18n-tooltip="tooltip_export" data-tooltip="Download all settings and data as a JSON file" data-i18n="btn_export">Export data</button>
+            <label class="field" data-ui="import-data-field">
+              <span data-i18n="label_import_data">Import data</span>
+              <input id="import-data" type="file" accept="application/json" data-ui="import-data" />
+            </label>
+            <button id="import-data-button" data-ui="import-data-button" data-i18n-tooltip="tooltip_import" data-tooltip="Restore settings and data from a JSON file" data-i18n="btn_import">Import</button>
+          </div>
+          <div id="analytics-list" class="panel-list" data-ui="analytics-list"></div>
+          <div class="panel-row" data-ui="analytics-panel">
+            <button id="analytics-reset" class="btn-danger" data-ui="analytics-reset" data-i18n-tooltip="tooltip_analytics_reset" data-tooltip="Reset all counters to zero" data-i18n="btn_reset_analytics">Reset analytics</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script src="settings.js"></script>
+    <script src="i18n.js"></script>
+    <script src="shared.js"></script>
+    <script src="settings-page.js"></script>
+  </body>
+</html>

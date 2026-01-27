@@ -1,0 +1,599 @@
+const FEATURE_REGISTRY = [
+  {
+    id: "dashboard-overview",
+    name: "Dashboard Overview",
+    description: "Central view to browse groups, domains, and tabs with fast actions.",
+    category: "Core",
+    status: "stable",
+    tags: ["dashboard", "overview", "tabs"],
+    ui: ["dashboard.html"]
+  },
+  {
+    id: "group-domain-view",
+    name: "Groups → Domains → Tabs",
+    description: "Hierarchical view that respects tab groups while organizing by domain.",
+    category: "Organization",
+    status: "stable",
+    tags: ["groups", "domains", "sorting"],
+    ui: ["dashboard.html"],
+    settings: ["viewMode", "collapseSubdomains", "sortMode", "minTabs"]
+  },
+  {
+    id: "domain-view",
+    name: "Domain-only View",
+    description: "See domains across all groups or windows in a single list.",
+    category: "Organization",
+    status: "stable",
+    tags: ["domains", "sorting"],
+    ui: ["dashboard.html"],
+    settings: ["viewMode", "collapseSubdomains", "sortMode"]
+  },
+  {
+    id: "filters-search",
+    name: "Search + Filters",
+    description: "Filter by pinned status, age, group selection, and search terms.",
+    category: "Navigation",
+    status: "stable",
+    tags: ["search", "filters", "pinned"],
+    ui: ["dashboard.html"],
+    settings: ["filterPinned", "filterAgeDays", "groupSelection"]
+  },
+  {
+    id: "manual-close",
+    name: "Manual Close Actions",
+    description: "Close individual tabs, domains, or groups from the dashboard.",
+    category: "Cleanup",
+    status: "stable",
+    tags: ["close", "undo"],
+    ui: ["dashboard.html"]
+  },
+  {
+    id: "sessions",
+    name: "Sessions",
+    description: "Save and restore windows with groups and pinned tabs preserved.",
+    category: "Sessions",
+    status: "stable",
+    tags: ["save", "restore"],
+    ui: ["settings.html", "dashboard.html"]
+  },
+  {
+    id: "duplicates-manual",
+    name: "Duplicate Cleaner (Manual)",
+    description: "Find duplicate URLs and close newest or oldest duplicates on demand.",
+    category: "Cleanup",
+    status: "stable",
+    tags: ["duplicates", "manual"],
+    ui: ["settings.html"],
+    settings: ["duplicatesIncludePinned", "duplicatesMatchMode"]
+  },
+  {
+    id: "focus-existing",
+    name: "Focus Existing Tab",
+    description: "Focus an existing tab instead of keeping the new duplicate tab.",
+    category: "Automation",
+    status: "stable",
+    tags: ["automation", "duplicates"],
+    ui: ["settings.html"],
+    settings: ["focusExistingEnabled", "focusExistingMatchMode", "focusExistingIncludePinned"]
+  },
+  {
+    id: "duplicates-auto",
+    name: "Auto-close Duplicates",
+    description: "Close a tab automatically when navigating to an already-open URL.",
+    category: "Automation",
+    status: "stable",
+    tags: ["automation", "duplicates"],
+    ui: ["settings.html"],
+    settings: ["duplicatesAutoCloseEnabled", "duplicatesMatchMode", "duplicatesAutoCloseIncludePinned"]
+  },
+  {
+    id: "old-tabs-group",
+    name: "Old Tabs Group",
+    description: "Move inactive tabs into a dedicated group and optionally collapse or discard them.",
+    category: "Automation",
+    status: "stable",
+    tags: ["automation", "groups", "memory"],
+    ui: ["settings.html"],
+    settings: [
+      "oldTabsEnabled",
+      "oldTabsDays",
+      "oldTabsGroupTitle",
+      "oldTabsGroupColor",
+      "oldTabsCollapse",
+      "oldTabsDiscard",
+      "oldTabsIncludePinned"
+    ]
+  },
+  {
+    id: "close-old-tabs",
+    name: "Auto-close Old Tabs",
+    description: "Close tabs that have not been accessed in N days.",
+    category: "Automation",
+    status: "stable",
+    tags: ["automation", "cleanup"],
+    ui: ["settings.html"],
+    settings: ["closeOldTabsEnabled", "closeOldTabsDays", "closeOldTabsIncludePinned", "closeOldTabsExcludeDomains"]
+  },
+  {
+    id: "auto-group-rules",
+    name: "Auto Group Rules",
+    description: "Auto-group tabs by domain/path into named groups.",
+    category: "Automation",
+    status: "stable",
+    tags: ["automation", "groups"],
+    ui: ["settings.html"],
+    settings: ["autoGroupEnabled", "autoGroupRules"]
+  },
+  {
+    id: "snooze",
+    name: "Snooze Tabs",
+    description: "Temporarily close tabs and restore them later.",
+    category: "Sessions",
+    status: "stable",
+    tags: ["snooze", "restore"],
+    ui: ["settings.html"],
+    settings: ["snoozeDefaultHours"]
+  },
+  {
+    id: "analytics",
+    name: "Analytics",
+    description: "Local-only insights, counters, and snapshots of tab activity.",
+    category: "Insights",
+    status: "stable",
+    tags: ["analytics", "local"],
+    ui: ["analytics.html", "settings.html"],
+    settings: ["analyticsEnabled"]
+  },
+  {
+    id: "export-import",
+    name: "Export / Import",
+    description: "Export and import local data as JSON.",
+    category: "Privacy",
+    status: "stable",
+    tags: ["export", "import"],
+    ui: ["settings.html"]
+  },
+  {
+    id: "keyboard-shortcuts",
+    name: "Keyboard Shortcuts",
+    description: "Cmd/Ctrl shortcuts for close-duplicates, snooze, dashboard, reading queue.",
+    category: "Power User",
+    status: "stable",
+    tags: ["shortcuts", "keyboard"],
+    settingsKey: "featureKeyboardShortcuts",
+    toggleable: true,
+    tier: "core"
+  },
+  {
+    id: "omnibox-search",
+    name: "Omnibox Tab Search",
+    description: "Type 'tr' in the address bar then search open tabs by title or URL.",
+    category: "Power User",
+    status: "stable",
+    tags: ["omnibox", "search"],
+    settingsKey: "featureOmniboxSearch",
+    toggleable: true,
+    tier: "core"
+  },
+  {
+    id: "domain-budget",
+    name: "Domain Budget",
+    description: "Set a max number of tabs per domain. Oldest tabs auto-close when exceeded.",
+    category: "Automation",
+    status: "stable",
+    tags: ["budget", "domain", "limit"],
+    settingsKey: "featureDomainBudget",
+    toggleable: true,
+    tier: "power",
+    ui: ["settings.html"]
+  },
+  {
+    id: "reading-queue",
+    name: "Reading Queue",
+    description: "Right-click any tab to add it to a local reading queue for later.",
+    category: "Productivity",
+    status: "stable",
+    tags: ["reading", "queue", "later"],
+    settingsKey: "featureReadingQueue",
+    toggleable: true,
+    tier: "core",
+    ui: ["popup.html"]
+  },
+  {
+    id: "closed-history",
+    name: "Closed Tab History",
+    description: "Track recently closed tabs and quickly restore them.",
+    category: "Sessions",
+    status: "stable",
+    tags: ["closed", "history", "restore"],
+    settingsKey: "featureClosedHistory",
+    toggleable: true,
+    tier: "core"
+  },
+  {
+    id: "activity-log",
+    name: "Activity Log",
+    description: "Timestamped log of tab events: open, close, group, snooze, discard.",
+    category: "Insights",
+    status: "stable",
+    tags: ["activity", "log", "events"],
+    settingsKey: "featureActivityLog",
+    toggleable: true,
+    tier: "power",
+    ui: ["activity.html"]
+  },
+  {
+    id: "pinned-guardian",
+    name: "Pinned Tab Guardian",
+    description: "Detect accidental unpins and automatically re-pin the tab.",
+    category: "Protection",
+    status: "stable",
+    tags: ["pinned", "guardian", "protect"],
+    settingsKey: "featurePinnedGuardian",
+    toggleable: true,
+    tier: "power"
+  },
+  {
+    id: "regex-auto-group",
+    name: "Regex Auto-Group",
+    description: "Use regex patterns in auto-group rules for flexible URL matching.",
+    category: "Automation",
+    status: "stable",
+    tags: ["regex", "groups", "rules"],
+    settingsKey: "featureRegexAutoGroup",
+    toggleable: true,
+    tier: "power",
+    ui: ["settings.html"]
+  },
+  {
+    id: "heatmap",
+    name: "Tab Heatmap",
+    description: "Visual 7×24 heatmap of tab activity by day and hour.",
+    category: "Insights",
+    status: "stable",
+    tags: ["heatmap", "analytics", "visual"],
+    settingsKey: "featureHeatmap",
+    toggleable: true,
+    tier: "power",
+    ui: ["analytics.html"]
+  },
+  {
+    id: "smart-suggestions",
+    name: "Smart Suggestions",
+    description: "Actionable suggestions to close stale tabs, group similar domains, etc.",
+    category: "Insights",
+    status: "stable",
+    tags: ["suggestions", "smart", "cleanup"],
+    settingsKey: "featureSmartSuggestions",
+    toggleable: true,
+    tier: "power",
+    ui: ["dashboard.html"]
+  },
+  {
+    id: "discard-manager",
+    name: "Discard Manager",
+    description: "Bulk discard or undiscard tabs to free memory.",
+    category: "Memory",
+    status: "stable",
+    tags: ["discard", "memory", "performance"],
+    settingsKey: "featureDiscardManager",
+    toggleable: true,
+    tier: "core",
+    ui: ["dashboard.html"]
+  },
+  {
+    id: "dependency-graph",
+    name: "Dependency Graph",
+    description: "Track parent→child navigation chains between tabs.",
+    category: "Insights",
+    status: "experimental",
+    tags: ["dependency", "graph", "navigation"],
+    settingsKey: "featureDependencyGraph",
+    toggleable: true,
+    tier: "cutting-edge"
+  },
+  {
+    id: "workspaces",
+    name: "Workspace Profiles",
+    description: "Save and restore named sets of tabs as workspace profiles.",
+    category: "Sessions",
+    status: "stable",
+    tags: ["workspace", "profile", "save"],
+    settingsKey: "featureWorkspaces",
+    toggleable: true,
+    tier: "power",
+    ui: ["dashboard.html"]
+  },
+  {
+    id: "window-profiles",
+    name: "Window Profiles",
+    description: "Save and restore window positions and sizes.",
+    category: "Sessions",
+    status: "experimental",
+    tags: ["window", "profile", "layout"],
+    settingsKey: "featureWindowProfiles",
+    toggleable: true,
+    tier: "cutting-edge"
+  },
+  {
+    id: "predictive-preload",
+    name: "Predictive Preload",
+    description: "Suggest frequently visited tabs based on time-of-day patterns.",
+    category: "Insights",
+    status: "experimental",
+    tags: ["predictive", "preload", "patterns"],
+    settingsKey: "featurePredictivePreload",
+    toggleable: true,
+    tier: "cutting-edge",
+    ui: ["popup.html"]
+  },
+  {
+    id: "ai-clustering",
+    name: "AI Tab Clustering",
+    description: "Use on-device AI to cluster tabs by topic (requires Chrome AI APIs).",
+    category: "Insights",
+    status: "experimental",
+    tags: ["ai", "clustering", "topics"],
+    settingsKey: "featureAiClustering",
+    toggleable: true,
+    tier: "cutting-edge",
+    ui: ["dashboard.html"]
+  }
+];
+
+const SETTINGS_DOCS = [
+  {
+    key: "scope",
+    label: "Scope",
+    description: "Choose whether the dashboard shows all windows or just the current window.",
+    type: "enum",
+    defaultValue: "all",
+    category: "Dashboard"
+  },
+  {
+    key: "viewMode",
+    label: "View mode",
+    description: "Controls layout: groups → domains, groups only, domains only, or flat.",
+    type: "enum",
+    defaultValue: "group-domain",
+    category: "Dashboard"
+  },
+  {
+    key: "sortMode",
+    label: "Sort mode",
+    description: "Sort by last access or alphabetically.",
+    type: "enum",
+    defaultValue: "lastAccessAsc",
+    category: "Dashboard"
+  },
+  {
+    key: "collapseSubdomains",
+    label: "Collapse subdomains",
+    description: "Group mail.example.com and docs.example.com into example.com.",
+    type: "boolean",
+    defaultValue: true,
+    category: "Dashboard"
+  },
+  {
+    key: "minTabs",
+    label: "Min tabs",
+    description: "Hide buckets with fewer than this many tabs.",
+    type: "number",
+    defaultValue: 1,
+    category: "Dashboard"
+  },
+  {
+    key: "filterPinned",
+    label: "Pinned filter",
+    description: "Show only pinned, only unpinned, or all.",
+    type: "enum",
+    defaultValue: "all",
+    category: "Dashboard"
+  },
+  {
+    key: "filterAgeDays",
+    label: "Age filter",
+    description: "Show only tabs last accessed at least N days ago.",
+    type: "number",
+    defaultValue: 0,
+    category: "Dashboard"
+  },
+  {
+    key: "groupSelection",
+    label: "Group selection",
+    description: "Filter by specific tab groups.",
+    type: "array",
+    defaultValue: [],
+    category: "Dashboard"
+  },
+  {
+    key: "focusExistingEnabled",
+    label: "Focus existing tab",
+    description: "When a duplicate opens, focus the existing tab.",
+    type: "boolean",
+    defaultValue: false,
+    category: "Automation"
+  },
+  {
+    key: "focusExistingMatchMode",
+    label: "Focus match mode",
+    description: "How to normalize URLs when matching duplicates.",
+    type: "enum",
+    defaultValue: "ignoreTracking",
+    category: "Automation"
+  },
+  {
+    key: "focusExistingIncludePinned",
+    label: "Focus include pinned",
+    description: "Allow pinned duplicates to be closed.",
+    type: "boolean",
+    defaultValue: false,
+    category: "Automation"
+  },
+  {
+    key: "duplicatesAutoCloseEnabled",
+    label: "Auto-close duplicates",
+    description: "Automatically close a tab when navigating to an already-open URL.",
+    type: "boolean",
+    defaultValue: false,
+    category: "Automation"
+  },
+  {
+    key: "duplicatesMatchMode",
+    label: "Duplicate match mode",
+    description: "Normalize URLs to detect duplicates.",
+    type: "enum",
+    defaultValue: "ignoreTracking",
+    category: "Automation"
+  },
+  {
+    key: "duplicatesAutoCloseIncludePinned",
+    label: "Auto-close include pinned",
+    description: "Allow pinned duplicates to be closed automatically.",
+    type: "boolean",
+    defaultValue: false,
+    category: "Automation"
+  },
+  {
+    key: "duplicatesIncludePinned",
+    label: "Include pinned (manual)",
+    description: "Include pinned tabs in manual duplicate scans.",
+    type: "boolean",
+    defaultValue: false,
+    category: "Manual cleanup"
+  },
+  {
+    key: "snoozeDefaultHours",
+    label: "Snooze duration",
+    description: "Default snooze duration in hours.",
+    type: "number",
+    defaultValue: 24,
+    category: "Sessions"
+  },
+  {
+    key: "oldTabsEnabled",
+    label: "Old tabs group enabled",
+    description: "Move inactive tabs into a dedicated group.",
+    type: "boolean",
+    defaultValue: false,
+    category: "Automation"
+  },
+  {
+    key: "oldTabsDays",
+    label: "Old tabs days",
+    description: "Move tabs after N days of inactivity.",
+    type: "number",
+    defaultValue: 2,
+    category: "Automation"
+  },
+  {
+    key: "oldTabsGroupTitle",
+    label: "Old tabs group name",
+    description: "Title of the old tabs group.",
+    type: "string",
+    defaultValue: "Old tabs",
+    category: "Automation"
+  },
+  {
+    key: "oldTabsGroupColor",
+    label: "Old tabs group color",
+    description: "Color of the old tabs group.",
+    type: "enum",
+    defaultValue: "grey",
+    category: "Automation"
+  },
+  {
+    key: "oldTabsCollapse",
+    label: "Collapse old tabs group",
+    description: "Collapse the old tabs group after moving tabs.",
+    type: "boolean",
+    defaultValue: true,
+    category: "Automation"
+  },
+  {
+    key: "oldTabsDiscard",
+    label: "Discard old tabs",
+    description: "Discard tabs after moving to save memory.",
+    type: "boolean",
+    defaultValue: false,
+    category: "Automation"
+  },
+  {
+    key: "oldTabsIncludePinned",
+    label: "Include pinned (old tabs)",
+    description: "Allow pinned tabs to be moved into the old tabs group.",
+    type: "boolean",
+    defaultValue: false,
+    category: "Automation"
+  },
+  {
+    key: "closeOldTabsEnabled",
+    label: "Auto-close old tabs",
+    description: "Automatically close tabs older than N days.",
+    type: "boolean",
+    defaultValue: false,
+    category: "Automation"
+  },
+  {
+    key: "closeOldTabsDays",
+    label: "Close after days",
+    description: "Number of days before closing old tabs.",
+    type: "number",
+    defaultValue: 7,
+    category: "Automation"
+  },
+  {
+    key: "closeOldTabsIncludePinned",
+    label: "Include pinned (close old)",
+    description: "Allow pinned tabs to be closed automatically.",
+    type: "boolean",
+    defaultValue: false,
+    category: "Automation"
+  },
+  {
+    key: "closeOldTabsExcludeDomains",
+    label: "Exclude domains",
+    description: "Comma-separated list of domains never to auto-close.",
+    type: "string",
+    defaultValue: "",
+    category: "Automation"
+  },
+  {
+    key: "autoGroupEnabled",
+    label: "Auto grouping enabled",
+    description: "Enable auto-group rules for new navigations.",
+    type: "boolean",
+    defaultValue: false,
+    category: "Automation"
+  },
+  {
+    key: "autoGroupRules",
+    label: "Auto group rules",
+    description: "List of rules mapping domains/paths to groups.",
+    type: "array",
+    defaultValue: [],
+    category: "Automation"
+  },
+  {
+    key: "analyticsEnabled",
+    label: "Analytics enabled",
+    description: "Enable local analytics counters and snapshots.",
+    type: "boolean",
+    defaultValue: true,
+    category: "Insights"
+  }
+];
+
+if (typeof window !== "undefined") {
+  window.FEATURE_REGISTRY = FEATURE_REGISTRY;
+  window.SETTINGS_DOCS = SETTINGS_DOCS;
+}
+
+if (typeof self !== "undefined") {
+  self.FEATURE_REGISTRY = FEATURE_REGISTRY;
+  self.SETTINGS_DOCS = SETTINGS_DOCS;
+}
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = { FEATURE_REGISTRY, SETTINGS_DOCS };
+}

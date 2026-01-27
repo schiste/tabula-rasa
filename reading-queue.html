@@ -1,0 +1,44 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title data-i18n="page_title_reading_queue">Tabula Rasa Reading Queue</title>
+    <link rel="stylesheet" href="settings.css" />
+    <script src="theme.js"></script>
+  </head>
+  <body>
+    <header data-ui="reading-queue-header">
+      <div>
+        <h1 data-i18n="nav_reading_queue">Reading Queue</h1>
+        <p class="subtitle" data-i18n="subtitle_reading_queue">Tabs saved for later reading.</p>
+      </div>
+      <div class="header-actions">
+        <a class="header-link" href="dashboard.html" data-i18n="nav_dashboard">Dashboard</a>
+        <a class="header-link" href="settings.html" data-i18n="nav_settings">Settings</a>
+        <a class="header-link" href="features.html" data-i18n="nav_features">Features</a>
+        <a class="header-link" href="analytics.html" data-i18n="nav_analytics">Analytics</a>
+        <span class="header-link current" aria-current="page" data-i18n="nav_reading_queue">Reading Queue</span>
+        <a class="header-link" href="activity.html" data-i18n="nav_activity">Activity</a>
+      </div>
+    </header>
+
+    <main>
+      <section class="panel">
+        <h2 data-i18n="reading_queue_title">Queue</h2>
+        <div class="panel-body">
+          <div class="panel-row">
+            <button id="add-current-tab" data-i18n-tooltip="tooltip_add_current" data-tooltip="Add the active tab to the reading queue" data-i18n="btn_add_current_tab">+ Add current tab</button>
+            <button id="clear-queue" class="btn-danger" data-i18n-tooltip="tooltip_clear_queue" data-tooltip="Remove all items from the queue" data-i18n="btn_clear_queue">Clear queue</button>
+          </div>
+          <div id="queue-list" class="panel-list"></div>
+        </div>
+      </section>
+    </main>
+
+    <script src="settings.js"></script>
+    <script src="i18n.js"></script>
+    <script src="shared.js"></script>
+    <script src="reading-queue.js"></script>
+  </body>
+</html>

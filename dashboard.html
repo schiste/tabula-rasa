@@ -3,56 +3,137 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Tab Organizer Dashboard</title>
+    <title data-i18n="page_title_dashboard">Tabula Rasa Dashboard</title>
     <link rel="stylesheet" href="dashboard.css" />
+    <script src="theme.js"></script>
   </head>
   <body>
-    <header>
+    <header data-ui="header">
       <div>
-        <h1>Tabula Rasa</h1>
-        <p class="subtitle">Domains are sorted from oldest last access to most recent.</p>
+        <h1 data-i18n="app_name">Tabula Rasa</h1>
+        <p class="subtitle" data-i18n="subtitle_dashboard">Domains are sorted from oldest last access to most recent.</p>
       </div>
-      <div class="toolbar">
-        <label class="field">
-          Search:
-          <input id="search-input" type="search" placeholder="domain or title" />
-        </label>
-        <label class="field">
-          Min tabs:
-          <input id="min-tabs-input" type="number" min="1" step="1" value="1" />
-        </label>
-        <label class="field toggle">
-          <input id="collapse-toggle" type="checkbox" />
-          Collapse subdomains
-        </label>
-        <label class="scope">
-          Scope:
-          <select id="scope-select">
-            <option value="all">All windows</option>
-            <option value="current">Current window</option>
-          </select>
-        </label>
-        <button id="refresh">Refresh</button>
+      <div class="header-actions">
+        <span class="header-link current" aria-current="page" data-i18n="nav_dashboard">Dashboard</span>
+        <a class="header-link" href="settings.html" data-i18n="nav_settings">Settings</a>
+        <a class="header-link" href="features.html" data-i18n="nav_features">Features</a>
+        <a class="header-link" href="analytics.html" data-i18n="nav_analytics">Analytics</a>
+        <a class="header-link" href="reading-queue.html" data-i18n="nav_reading_queue">Reading Queue</a>
+        <a class="header-link" href="activity.html" data-i18n="nav_activity">Activity</a>
       </div>
     </header>
 
+    <section class="toolbar-wrap" data-ui="toolbar-wrap">
+      <div class="toolbar" data-ui="toolbar">
+        <div class="toolbar-section">
+          <span class="toolbar-label" data-i18n="toolbar_search">Search</span>
+          <input id="search-input" class="search-input" type="search" data-i18n-placeholder="placeholder_search" placeholder="Search for a tab..." data-ui="search-input" />
+          <button id="select-all-btn" class="select-all-btn" data-i18n="btn_select_all">Select all</button>
+        </div>
+        <span class="toolbar-divider"></span>
+        <div class="toolbar-section">
+          <span class="toolbar-label" data-i18n="toolbar_display">Display</span>
+          <label class="field" data-ui="view-mode-field">
+            <select id="view-mode" data-ui="view-mode">
+              <option value="group-domain" data-i18n="opt_groups_domains">Groups → Domains</option>
+              <option value="group" data-i18n="opt_groups_only">Groups only</option>
+              <option value="domain" data-i18n="opt_domains_only">Domains only</option>
+              <option value="flat" data-i18n="opt_flat">Flat tabs</option>
+            </select>
+          </label>
+          <label class="field" data-ui="sort-field">
+            <select id="sort-select" data-ui="sort-select">
+              <option value="lastAccessAsc" data-i18n="opt_last_access_oldest">Last access (oldest)</option>
+              <option value="lastAccessDesc" data-i18n="opt_last_access_newest">Last access (newest)</option>
+              <option value="az" data-i18n="opt_az">A → Z</option>
+              <option value="za" data-i18n="opt_za">Z → A</option>
+              <option value="tabsDesc" data-i18n="opt_most_tabs">Most tabs</option>
+              <option value="tabsAsc" data-i18n="opt_least_tabs">Least tabs</option>
+            </select>
+          </label>
+          <label class="scope" data-ui="scope-field">
+            <select id="scope-select" data-ui="scope-select">
+              <option value="all" data-i18n="opt_all_windows">All windows</option>
+              <option value="current" data-i18n="opt_current_window">Current window</option>
+            </select>
+          </label>
+        </div>
+        <span class="toolbar-divider"></span>
+        <div class="toolbar-section">
+          <span class="toolbar-label" data-i18n="toolbar_filters">Filters</span>
+          <details id="group-filter" class="dropdown" data-ui="group-filter">
+            <summary id="group-summary" data-ui="group-filter-summary" data-i18n="groups_all">Groups (All)</summary>
+            <div id="group-list" class="dropdown-list" data-ui="group-filter-list"></div>
+          </details>
+          <label class="field" data-ui="filter-pinned-field">
+            <select id="filter-pinned" data-ui="filter-pinned">
+              <option value="all" data-i18n="opt_all">All</option>
+              <option value="pinned" data-i18n="opt_only_pinned">Only pinned</option>
+              <option value="unpinned" data-i18n="opt_only_unpinned">Only unpinned</option>
+            </select>
+          </label>
+          <label class="field" data-ui="filter-age-field">
+            <span data-i18n="label_age">Age ≥</span>
+            <input id="filter-age-days" type="number" min="0" step="1" value="0" data-ui="filter-age-days" />
+            <span data-i18n="label_age_days">days</span>
+          </label>
+          <label class="field" data-ui="min-tabs-field">
+            <span data-i18n="label_min_tabs">Min tabs:</span>
+            <input id="min-tabs-input" type="number" min="1" step="1" value="1" data-ui="min-tabs-input" />
+          </label>
+          <label class="field toggle" data-ui="collapse-toggle-field">
+            <input id="collapse-toggle" type="checkbox" data-ui="collapse-toggle" data-i18n-tooltip="tooltip_collapse_subdomains" data-tooltip="Show www. and bare domains separately" data-tooltip-pos="bottom" />
+            <span data-i18n="label_collapse_subdomains">Split subdomains</span>
+          </label>
+          <div id="active-filters" class="filter-chips" data-ui="active-filters"></div>
+        </div>
+      </div>
+    </section>
+
+    <div class="collapse-all-bar">
+      <button id="collapse-all" class="collapse-all-btn" data-i18n="btn_collapse_all">Collapse all</button>
+      <button id="expand-all" class="collapse-all-btn" data-i18n="btn_expand_all">Expand all</button>
+    </div>
+
+    <div id="bulk-bar" class="bulk-bar" hidden>
+      <span id="bulk-count"></span>
+      <div class="bulk-actions">
+        <button id="bulk-close" class="btn-danger" data-i18n="bulk_close">Close</button>
+        <button id="bulk-new-window" data-i18n="bulk_new_window">New window</button>
+        <button id="bulk-group" data-i18n="bulk_group">Group</button>
+        <button id="bulk-snooze" data-i18n="bulk_snooze">Snooze</button>
+        <button id="bulk-queue" data-i18n="bulk_queue">Read later</button>
+      </div>
+      <button id="bulk-deselect" data-i18n="bulk_deselect">Deselect all</button>
+    </div>
+
     <main>
-      <div id="bucket-list" class="bucket-list"></div>
+      <div id="bucket-list" class="bucket-list" data-ui="group-list"></div>
     </main>
 
+    <div id="undo-toast" class="toast" data-ui="undo-toast" hidden>
+      <span id="undo-text" data-ui="undo-text" data-i18n="tabs_closed">Tabs closed.</span>
+      <button id="undo-button" data-ui="undo-button" data-i18n="btn_undo">Undo</button>
+    </div>
+
     <template id="tab-row-template">
-      <div class="tab-row">
-        <div class="tab-info">
-          <div class="tab-title"></div>
-          <div class="tab-meta"></div>
+      <div class="tab-row" data-ui="tab-row">
+        <div class="tab-info" data-ui="tab-info">
+          <div class="tab-title" data-ui="tab-title">
+            <img class="tab-favicon" data-ui="tab-favicon" alt="" />
+            <span class="tab-title-text" data-ui="tab-title-text"></span>
+          </div>
+          <div class="tab-meta" data-ui="tab-meta"></div>
         </div>
-        <div class="tab-actions">
-          <button class="tab-focus">Focus</button>
-          <button class="tab-close">Close</button>
+        <div class="tab-actions" data-ui="tab-actions">
+          <button class="tab-focus" data-ui="tab-focus" data-i18n-tooltip="tooltip_focus_tab" data-tooltip="Switch to this tab" data-i18n="btn_focus">Focus</button>
+          <button class="tab-close btn-danger" data-ui="tab-close" data-i18n-tooltip="tooltip_close_tab" data-tooltip="Close this tab" data-i18n="btn_close">Close</button>
         </div>
       </div>
     </template>
 
+    <script src="settings.js"></script>
+    <script src="i18n.js"></script>
     <script src="shared.js"></script>
     <script src="dashboard.js"></script>
   </body>

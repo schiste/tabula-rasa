@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f766e"/>
+      <stop offset="100%" stop-color="#0a5c57"/>
+    </linearGradient>
+  </defs>
+  <!-- Rounded square -->
+  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
+  <!-- T -->
+  <text x="33" y="88" font-family="Sora, Avenir Next, Helvetica Neue, sans-serif" font-size="62" font-weight="700" fill="#ffffff" letter-spacing="-3">T</text>
+  <!-- R -->
+  <text x="68" y="88" font-family="Sora, Avenir Next, Helvetica Neue, sans-serif" font-size="62" font-weight="700" fill="rgba(255,255,255,0.55)" letter-spacing="-3">R</text>
+  <!-- Subtle shine -->
+  <rect width="128" height="64" rx="28" fill="rgba(255,255,255,0.07)"/>
+</svg>
