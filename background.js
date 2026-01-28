@@ -5,6 +5,7 @@ const CLOSE_OLD_TABS_ALARM = "tabulaCloseOldTabs";
 const OLD_TABS_ALARM = "tabulaOldTabs";
 const SNOOZE_ALARM = "tabulaSnooze";
 const ANALYTICS_ALARM = "tabulaAnalyticsSnapshot";
+const HIBERNATE_ALARM = "tabulaHibernateCheck";
 
 const SNOOZE_KEY = "tabulaSnoozes";
 const ANALYTICS_KEY = "tabulaAnalytics";
@@ -993,6 +994,84 @@ async function discardTabs(tabIds) {
   return results;
 }
 
+/* ── Smart Hibernate ── */
+
+const HIBERNATE_LOG_KEY = "tabulaHibernateLog";
+
+async function getMemoryPressure() {
+  try {
+    if (chrome.system && chrome.system.memory) {
+      const info = await new Promise(r => chrome.system.memory.getInfo(r));
+      const usedRatio = 1 - (info.availableCapacity / info.capacity);
+      if (usedRatio > 0.9) return { level: "critical", used: usedRatio };
+      if (usedRatio > 0.8) return { level: "high", used: usedRatio };
+      if (usedRatio > 0.7) return { level: "medium", used: usedRatio };
+      return { level: "low", used: usedRatio };
+    }
+  } catch {}
+  const tabs = await tabsQuery({});
+  if (tabs.length > 150) return { level: "high", used: null };
+  if (tabs.length > 80) return { level: "medium", used: null };
+  return { level: "low", used: null };
+}
+
+function hibernationScore(tab) {
+  let score = 0;
+  const age = Date.now() - (tab.lastAccessed || 0);
+  const ageHours = age / (1000 * 60 * 60);
+  score += Math.min(ageHours * 2, 50);
+  if (tab.groupId !== undefined && tab.groupId !== -1) score += 5;
+  if (tab.active) score -= 100;
+  if (tab.pinned) score -= 100;
+  if (tab.audible) score -= 100;
+  if (tab.discarded || tab.status === "unloaded") score -= 100;
+  return score;
+}
+
+async function hibernationCheck() {
+  if (!settingsCache.featureSmartHibernate) return;
+  const memInfo = await getMemoryPressure();
+  const threshold = (settingsCache.hibernateMemoryThreshold || 80) / 100;
+  if (memInfo.used !== null && memInfo.used < threshold) return;
+  if (memInfo.used === null && memInfo.level === "low") return;
+
+  const tabs = await tabsQuery({});
+  const minAge = (settingsCache.hibernateMinAgeMinutes || 30) * 60 * 1000;
+  const candidates = tabs.filter(t =>
+    isWebUrl(t.url || t.pendingUrl) && !t.active && !t.pinned && !t.audible && !t.discarded &&
+    (Date.now() - (t.lastAccessed || 0)) >= minAge
+  );
+  if (!candidates.length) return;
+
+  const scored = candidates.map(t => ({ tab: t, score: hibernationScore(t) }))
+    .sort((a, b) => b.score - a.score);
+  const count = memInfo.level === "critical" ? 10 : memInfo.level === "high" ? 5 : 2;
+  const toDiscard = scored.slice(0, count);
+
+  const logEntries = [];
+  for (const { tab } of toDiscard) {
+    try {
+      await chrome.tabs.discard(tab.id);
+      logEntries.push({ tabId: tab.id, title: tab.title, url: tab.url, ts: Date.now(), reason: memInfo.level });
+    } catch {}
+  }
+
+  if (logEntries.length) {
+    incrementAnalytics("tabsHibernated", logEntries.length);
+    logActivity("hibernate:auto", { count: logEntries.length, reason: memInfo.level });
+    const data = await chrome.storage.local.get({ [HIBERNATE_LOG_KEY]: [] });
+    const log = data[HIBERNATE_LOG_KEY] || [];
+    log.push(...logEntries);
+    if (log.length > 100) log.splice(0, log.length - 100);
+    await chrome.storage.local.set({ [HIBERNATE_LOG_KEY]: log });
+  }
+}
+
+function scheduleHibernation(enabled) {
+  if (!enabled) { chrome.alarms.clear(HIBERNATE_ALARM); return; }
+  chrome.alarms.create(HIBERNATE_ALARM, { periodInMinutes: 5 });
+}
+
 /* ── Feature 12: Dependency Graph ── */
 
 const navigationGraph = new Map(); // tabId → { openerTabId, url, children: [] }
@@ -1136,15 +1215,24 @@ async function restoreWindowProfile(profileId) {
 async function recordVisitPattern(url) {
   if (!settingsCache.featurePredictivePreload) return;
   try {
+    const normalized = normalizeUrl(url, "ignoreTracking");
+    if (!normalized || !isWebUrl(normalized)) return;
     const now = new Date();
     const hour = now.getHours();
     const day = now.getDay();
     const data = await chrome.storage.local.get({ [PRELOAD_PATTERNS_KEY]: {} });
     const patterns = data[PRELOAD_PATTERNS_KEY] || {};
-    const domain = getDomainFromUrl(url, { collapseSubdomains: true });
-    const key = `${domain}:${day}:${hour}`;
+    const key = `${normalized}::${day}::${hour}`;
     patterns[key] = (patterns[key] || 0) + 1;
-    await chrome.storage.local.set({ [PRELOAD_PATTERNS_KEY]: patterns });
+    // Eviction: cap at 2000 entries
+    const entries = Object.entries(patterns);
+    if (entries.length > 2000) {
+      entries.sort((a, b) => a[1] - b[1]);
+      const trimmed = Object.fromEntries(entries.slice(entries.length - 1500));
+      await chrome.storage.local.set({ [PRELOAD_PATTERNS_KEY]: trimmed });
+    } else {
+      await chrome.storage.local.set({ [PRELOAD_PATTERNS_KEY]: patterns });
+    }
   } catch {}
 }
 
@@ -1152,17 +1240,57 @@ async function getPredictedTabs() {
   const now = new Date();
   const hour = now.getHours();
   const day = now.getDay();
+  const minConfidence = settingsCache.preloadMinConfidence || 5;
+  const maxUrls = settingsCache.preloadMaxUrls || 3;
   const data = await chrome.storage.local.get({ [PRELOAD_PATTERNS_KEY]: {} });
   const patterns = data[PRELOAD_PATTERNS_KEY] || {};
   const suggestions = [];
 
   for (const [key, count] of Object.entries(patterns)) {
-    const [domain, d, h] = key.split(":");
-    if (Number(d) === day && Number(h) === hour && count >= 3) {
-      suggestions.push({ domain, count });
+    const parts = key.split("::");
+    if (parts.length !== 3) continue;
+    const [url, d, h] = parts;
+    if (Number(d) === day && Number(h) === hour && count >= minConfidence) {
+      const confidence = count >= 10 ? "high" : count >= 5 ? "medium" : "low";
+      suggestions.push({ url, count, confidence });
     }
   }
-  return suggestions.sort((a, b) => b.count - a.count).slice(0, 5);
+  return suggestions.sort((a, b) => b.count - a.count).slice(0, maxUrls + 2);
+}
+
+async function injectSpeculationRules() {
+  if (!settingsCache.featurePredictivePreload) return 0;
+  try {
+    const state = await new Promise(r => chrome.idle.queryState(5, r));
+    if (state !== "idle" && state !== "active") return 0;
+    const predictions = await getPredictedTabs();
+    if (!predictions.length) return 0;
+    const maxUrls = settingsCache.preloadMaxUrls || 3;
+    const prerender = predictions.filter(p => p.confidence === "high").map(p => p.url).slice(0, maxUrls);
+    const prefetch = predictions.filter(p => p.confidence === "medium").map(p => p.url).slice(0, maxUrls);
+    const rules = {};
+    if (prerender.length) rules.prerender = [{ source: "list", urls: prerender }];
+    if (prefetch.length) rules.prefetch = [{ source: "list", urls: prefetch }];
+    if (!rules.prerender && !rules.prefetch) return 0;
+
+    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!activeTab || !isWebUrl(activeTab.url)) return 0;
+
+    await chrome.scripting.executeScript({
+      target: { tabId: activeTab.id },
+      func: (rulesJson) => {
+        const existing = document.getElementById("tabula-speculation");
+        if (existing) existing.remove();
+        const el = document.createElement("script");
+        el.type = "speculationrules";
+        el.id = "tabula-speculation";
+        el.textContent = rulesJson;
+        document.head.appendChild(el);
+      },
+      args: [JSON.stringify(rules)]
+    });
+    return (prerender.length || 0) + (prefetch.length || 0);
+  } catch { return 0; }
 }
 
 /* ── Feature 16: AI Tab Clustering ── */
@@ -1201,6 +1329,226 @@ function domainBasedClustering(tabs) {
   return Array.from(clusters.values()).filter((c) => c.tabIds.length >= 2);
 }
 
+/* ── Language Detection ── */
+
+const TAB_LANGUAGE_CACHE_KEY = "tabLanguageCache";
+
+async function detectTabLanguage(tabId) {
+  if (!settingsCache.aiEnabled || !settingsCache.featureLanguageDetection) return null;
+  try {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab || !isWebUrl(tab.url)) return null;
+
+    // Check cache
+    const data = await chrome.storage.local.get({ [TAB_LANGUAGE_CACHE_KEY]: {} });
+    const cache = data[TAB_LANGUAGE_CACHE_KEY] || {};
+    const cached = cache[tab.url];
+    if (cached && (Date.now() - cached.ts) < 7 * 24 * 60 * 60 * 1000) return cached;
+
+    // Try built-in chrome.tabs.detectLanguage
+    let lang = null;
+    let confidence = 1;
+    try {
+      lang = await new Promise((resolve, reject) => {
+        chrome.tabs.detectLanguage(tabId, result => {
+          if (chrome.runtime.lastError) reject(chrome.runtime.lastError);
+          else resolve(result);
+        });
+      });
+    } catch {}
+
+    // If undefined, try AI language detector
+    if (!lang || lang === "und") {
+      if (typeof self.ai !== "undefined" && self.ai?.languageDetector) {
+        try {
+          const detector = await self.ai.languageDetector.create();
+          const text = (tab.title || "") + " " + getDomainFromUrl(tab.url, {});
+          const results = await detector.detect(text);
+          if (results && results.length) {
+            lang = results[0].detectedLanguage;
+            confidence = results[0].confidence || 0;
+          }
+          detector.destroy();
+        } catch {}
+      }
+    }
+
+    if (!lang || lang === "und") return null;
+
+    const entry = { lang, confidence, ts: Date.now() };
+    cache[tab.url] = entry;
+    const entries = Object.entries(cache);
+    if (entries.length > 1000) {
+      entries.sort((a, b) => a[1].ts - b[1].ts);
+      const trimmed = Object.fromEntries(entries.slice(entries.length - 800));
+      await chrome.storage.local.set({ [TAB_LANGUAGE_CACHE_KEY]: trimmed });
+    } else {
+      await chrome.storage.local.set({ [TAB_LANGUAGE_CACHE_KEY]: cache });
+    }
+    return entry;
+  } catch { return null; }
+}
+
+async function detectLanguageBatch(tabIds) {
+  const results = {};
+  for (const id of tabIds.slice(0, 30)) {
+    const result = await detectTabLanguage(id);
+    if (result) results[id] = result;
+  }
+  return results;
+}
+
+/* ── Tab Summaries (Summarizer API) ── */
+
+const TAB_SUMMARY_CACHE_KEY = "tabSummaryCache";
+
+async function summarizeTab(tabId) {
+  if (!settingsCache.aiEnabled || !settingsCache.featureTabSummaries) return null;
+  try {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab || !isWebUrl(tab.url)) return null;
+
+    // Check cache
+    const data = await chrome.storage.local.get({ [TAB_SUMMARY_CACHE_KEY]: {} });
+    const cache = data[TAB_SUMMARY_CACHE_KEY] || {};
+    const cached = cache[tab.url];
+    if (cached && (Date.now() - cached.ts) < 7 * 24 * 60 * 60 * 1000) return cached.summary;
+
+    // Check Summarizer API
+    if (typeof self.ai === "undefined" || !self.ai?.summarizer) return null;
+
+    // Extract page text
+    let text = "";
+    try {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => (document.body?.innerText || "").slice(0, 3000)
+      });
+      text = results?.[0]?.result || "";
+    } catch { return null; }
+    if (text.length < 50) return null;
+
+    const session = await self.ai.summarizer.create({ type: "tl;dr", length: "short" });
+    const summary = await session.summarize(text);
+    session.destroy();
+    if (!summary) return null;
+
+    // Cache
+    cache[tab.url] = { summary, ts: Date.now() };
+    // Evict old entries
+    const entries = Object.entries(cache);
+    if (entries.length > 500) {
+      entries.sort((a, b) => a[1].ts - b[1].ts);
+      const trimmed = Object.fromEntries(entries.slice(entries.length - 400));
+      await chrome.storage.local.set({ [TAB_SUMMARY_CACHE_KEY]: trimmed });
+    } else {
+      await chrome.storage.local.set({ [TAB_SUMMARY_CACHE_KEY]: cache });
+    }
+    return summary;
+  } catch { return null; }
+}
+
+async function summarizeBatch(tabIds) {
+  const results = {};
+  for (const id of tabIds.slice(0, 10)) {
+    const summary = await summarizeTab(id);
+    if (summary) results[id] = summary;
+  }
+  return results;
+}
+
+/* ── AI Intelligence (naming, summary, search) ── */
+
+function aiAvailable() {
+  return settingsCache.aiEnabled && typeof self.ai !== "undefined" && !!self.ai?.languageModel;
+}
+
+async function aiNameGroup(tabIds) {
+  if (!aiAvailable() || !settingsCache.featureAiNaming) return null;
+  try {
+    const tabs = await Promise.all(tabIds.map(id => chrome.tabs.get(id).catch(() => null)));
+    const titles = tabs.filter(Boolean).map(t => t.title || t.url).join(", ");
+    if (!titles) return null;
+    const session = await self.ai.languageModel.create();
+    const result = await session.prompt(`Name this group of browser tabs in 2-3 words. Return only the name, nothing else.\n\nTabs: ${titles}`);
+    session.destroy();
+    return result.trim().replace(/^["']|["']$/g, "").slice(0, 30);
+  } catch { return null; }
+}
+
+async function aiSessionSummary(tabs) {
+  if (!aiAvailable() || !settingsCache.featureAiSessionSummary) return null;
+  try {
+    const titles = tabs.map(t => t.title || t.url).slice(0, 50).join(", ");
+    if (!titles) return null;
+    const session = await self.ai.languageModel.create();
+    const result = await session.prompt(`Summarize what this browser session is about in one short sentence (max 80 chars). Return only the summary.\n\nTabs: ${titles}`);
+    session.destroy();
+    return result.trim().slice(0, 100);
+  } catch { return null; }
+}
+
+async function aiSemanticSearch(query, tabs) {
+  if (!aiAvailable() || !settingsCache.featureAiSearch) return [];
+  try {
+    const entries = tabs.slice(0, 100).map(t => `${t.id}: ${t.title || t.url}`).join("\n");
+    const session = await self.ai.languageModel.create();
+    const result = await session.prompt(`Given this search query: "${query}"\n\nWhich of these tabs are relevant? Return ONLY a JSON array of tab IDs, e.g. [1,2,3]. If none match, return [].\n\n${entries}`);
+    session.destroy();
+    const parsed = JSON.parse(result);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch { return []; }
+}
+
+/* ── Split View Tracking ── */
+
+const SPLIT_PAIR_KEY = "tabulaSplitPairHistory";
+
+async function trackSplitPair(tab) {
+  if (!settingsCache.featureSplitView) return;
+  if (!tab.splitViewId || tab.splitViewId === chrome.tabs.SPLIT_VIEW_ID_NONE) return;
+  try {
+    const allTabs = await tabsQuery({ windowId: tab.windowId });
+    const splitTabs = allTabs.filter(t => t.splitViewId === tab.splitViewId && t.id !== tab.id);
+    if (splitTabs.length !== 1) return;
+    const other = splitTabs[0];
+    const leftUrl = tab.url || tab.pendingUrl || "";
+    const rightUrl = other.url || other.pendingUrl || "";
+    if (!leftUrl || !rightUrl) return;
+    const pairKey = [leftUrl, rightUrl].sort().join("|||");
+    const data = await chrome.storage.local.get({ [SPLIT_PAIR_KEY]: [] });
+    const pairs = data[SPLIT_PAIR_KEY] || [];
+    const existing = pairs.find(p => [p.left.url, p.right.url].sort().join("|||") === pairKey);
+    if (existing) {
+      existing.count = (existing.count || 1) + 1;
+      existing.ts = Date.now();
+    } else {
+      pairs.push({
+        left: { url: leftUrl, title: tab.title || leftUrl },
+        right: { url: rightUrl, title: other.title || rightUrl },
+        ts: Date.now(),
+        count: 1
+      });
+    }
+    if (pairs.length > 50) pairs.splice(0, pairs.length - 50);
+    await chrome.storage.local.set({ [SPLIT_PAIR_KEY]: pairs });
+  } catch {}
+}
+
+async function getCurrentSplitPair() {
+  try {
+    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!activeTab || !activeTab.splitViewId || activeTab.splitViewId === chrome.tabs.SPLIT_VIEW_ID_NONE) return null;
+    const allTabs = await tabsQuery({ windowId: activeTab.windowId });
+    const partner = allTabs.find(t => t.splitViewId === activeTab.splitViewId && t.id !== activeTab.id);
+    if (!partner) return null;
+    return {
+      left: { id: activeTab.id, url: activeTab.url, title: activeTab.title },
+      right: { id: partner.id, url: partner.url, title: partner.title }
+    };
+  } catch { return null; }
+}
+
 /* ── Alarm scheduling ── */
 
 function scheduleCloseOldTabs(enabled) {
@@ -1224,6 +1572,7 @@ async function refreshSchedules() {
   scheduleOldTabs(settingsCache.oldTabsEnabled);
   scheduleSnoozeAlarmIfNeeded();
   scheduleAnalytics(settingsCache.analyticsEnabled);
+  scheduleHibernation(settingsCache.featureSmartHibernate);
 }
 
 /* ── Event listeners ── */
@@ -1275,6 +1624,10 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     "featureHeatmap", "featureSmartSuggestions", "featureDiscardManager",
     "featureDependencyGraph", "featureWorkspaces", "featureWindowProfiles",
     "featurePredictivePreload", "featureAiClustering",
+    "aiEnabled", "featureAiNaming", "featureAiSearch", "featureAiSessionSummary",
+    "featureTabSummaries", "featureLanguageDetection", "featureSplitView",
+    "featureSmartHibernate", "hibernateMemoryThreshold", "hibernateMinAgeMinutes",
+    "preloadMinConfidence", "preloadMaxUrls",
     "domainBudgets", "domainBudgetDefault", "language"
   ];
   if (watched.some((key) => changes[key])) {
@@ -1291,6 +1644,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === OLD_TABS_ALARM) runOldTabsGrouping();
   if (alarm.name === SNOOZE_ALARM) restoreDueSnoozes();
   if (alarm.name === ANALYTICS_ALARM) ensureDailySnapshot();
+  if (alarm.name === HIBERNATE_ALARM) hibernationCheck();
 });
 
 chrome.tabs.onCreated.addListener((tab) => {
@@ -1398,11 +1752,18 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   cacheTabForClosure(tab);
   trackPinnedState(tab);
   checkPinnedGuardian(tabId, changeInfo, tab);
+  trackSplitPair(tab);
   if (changeInfo.url) {
     if (isSuppressed(tab.id)) return;
     pendingTabUpdates.set(tabId, tab);
     if (tabUpdateTimer) clearTimeout(tabUpdateTimer);
     tabUpdateTimer = setTimeout(processPendingTabUpdates, 200);
+  }
+});
+
+chrome.tabs.onActivated.addListener(() => {
+  if (settingsCache.featurePredictivePreload) {
+    setTimeout(() => injectSpeculationRules(), 5000);
   }
 });
 
@@ -1611,10 +1972,82 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     getPredictedTabs().then((predictions) => sendResponse({ ok: true, predictions }));
     return true;
   }
+  if (message.type === "predictivePreload:clear") {
+    chrome.storage.local.set({ [PRELOAD_PATTERNS_KEY]: {} }, () => sendResponse({ ok: true }));
+    return true;
+  }
+  if (message.type === "predictivePreload:inject") {
+    injectSpeculationRules().then((injected) => sendResponse({ ok: true, injected }));
+    return true;
+  }
 
-  /* ── AI Clustering messages ── */
+  /* ── AI messages ── */
   if (message.type === "aiCluster:run") {
     aiClusterTabs().then((clusters) => sendResponse({ ok: true, clusters }));
+    return true;
+  }
+  if (message.type === "aiName:group") {
+    aiNameGroup(message.tabIds || []).then(name => sendResponse({ ok: true, name }));
+    return true;
+  }
+  if (message.type === "aiSummary:session") {
+    aiSessionSummary(message.tabs || []).then(summary => sendResponse({ ok: true, summary }));
+    return true;
+  }
+  if (message.type === "language:detect") {
+    detectLanguageBatch(message.tabIds || []).then(results => sendResponse({ ok: true, results }));
+    return true;
+  }
+  if (message.type === "summarize:batch") {
+    summarizeBatch(message.tabIds || []).then(results => sendResponse({ ok: true, results }));
+    return true;
+  }
+  if (message.type === "aiSearch:tabs") {
+    aiSemanticSearch(message.query, message.tabs || []).then(tabIds => sendResponse({ ok: true, tabIds }));
+    return true;
+  }
+
+  /* ── Split View messages ── */
+  if (message.type === "splitView:current") {
+    getCurrentSplitPair().then(pair => sendResponse({ ok: true, pair }));
+    return true;
+  }
+  if (message.type === "splitView:history") {
+    chrome.storage.local.get({ [SPLIT_PAIR_KEY]: [] }, data => {
+      sendResponse({ ok: true, pairs: (data[SPLIT_PAIR_KEY] || []).sort((a, b) => b.ts - a.ts) });
+    });
+    return true;
+  }
+  if (message.type === "splitView:savePair") {
+    getCurrentSplitPair().then(async pair => {
+      if (!pair) { sendResponse({ ok: false }); return; }
+      const data = await chrome.storage.local.get({ [SPLIT_PAIR_KEY]: [] });
+      const pairs = data[SPLIT_PAIR_KEY] || [];
+      pairs.push({ left: pair.left, right: pair.right, ts: Date.now(), count: 1 });
+      if (pairs.length > 50) pairs.splice(0, pairs.length - 50);
+      await chrome.storage.local.set({ [SPLIT_PAIR_KEY]: pairs });
+      sendResponse({ ok: true });
+    });
+    return true;
+  }
+
+  /* ── Hibernate messages ── */
+  if (message.type === "hibernate:status") {
+    getMemoryPressure().then(mem => {
+      chrome.storage.local.get({ [HIBERNATE_LOG_KEY]: [] }, data => {
+        sendResponse({ ok: true, ...mem, hibernatedCount: (data[HIBERNATE_LOG_KEY] || []).length });
+      });
+    });
+    return true;
+  }
+  if (message.type === "hibernate:run") {
+    hibernationCheck().then(() => sendResponse({ ok: true }));
+    return true;
+  }
+  if (message.type === "hibernate:history") {
+    chrome.storage.local.get({ [HIBERNATE_LOG_KEY]: [] }, data => {
+      sendResponse({ ok: true, history: data[HIBERNATE_LOG_KEY] || [] });
+    });
     return true;
   }
 

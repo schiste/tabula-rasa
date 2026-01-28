@@ -121,7 +121,7 @@ function applySettingsToUI() {
   if (scopeSelect) scopeSelect.value = settings.scope;
   if (searchInput) searchInput.value = settings.search;
   if (minTabsInput) minTabsInput.value = String(settings.minTabs);
-  if (collapseToggle) collapseToggle.checked = settings.collapseSubdomains;
+  if (collapseToggle) collapseToggle.checked = !settings.collapseSubdomains;
   if (viewModeSelect) viewModeSelect.value = settings.viewMode;
   if (sortSelect) sortSelect.value = settings.sortMode;
   if (filterPinnedSelect) filterPinnedSelect.value = settings.filterPinned;
@@ -1456,7 +1456,7 @@ if (searchInput) searchInput.addEventListener("input", () => { updateSetting("se
 if (minTabsInput) minTabsInput.addEventListener("input", () => { const v = Math.max(1, Number(minTabsInput.value) || 1); minTabsInput.value = String(v); updateSetting("minTabs", v); render(); });
 if (filterPinnedSelect) filterPinnedSelect.addEventListener("change", () => { updateSetting("filterPinned", filterPinnedSelect.value); render(); });
 if (filterAgeInput) filterAgeInput.addEventListener("input", () => { const v = Math.max(0, Number(filterAgeInput.value) || 0); filterAgeInput.value = String(v); updateSetting("filterAgeDays", v); render(); });
-if (collapseToggle) collapseToggle.addEventListener("change", () => { updateSetting("collapseSubdomains", collapseToggle.checked); rebuildBucketsFromFilters(); });
+if (collapseToggle) collapseToggle.addEventListener("change", () => { updateSetting("collapseSubdomains", !collapseToggle.checked); rebuildBucketsFromFilters(); });
 if (viewModeSelect) viewModeSelect.addEventListener("change", () => { updateSetting("viewMode", viewModeSelect.value); rebuildBucketsFromFilters(); });
 if (sortSelect) sortSelect.addEventListener("change", () => { updateSetting("sortMode", sortSelect.value); render(); });
 if (dupIncludePinnedToggle) dupIncludePinnedToggle.addEventListener("change", () => { updateSetting("duplicatesIncludePinned", dupIncludePinnedToggle.checked); });
@@ -1501,6 +1501,167 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "Delete" || e.key === "Backspace") { if (selectedTabIds.size) { e.preventDefault(); bulkClose(); } }
   else if (e.key === "Escape") { deselectAll(); }
 });
+
+/* ── Split View Banner ── */
+
+const splitViewBanner = document.getElementById("split-view-banner");
+
+async function refreshSplitViewBanner() {
+  if (!splitViewBanner) return;
+  if (!settings.featureSplitView) { splitViewBanner.hidden = true; return; }
+  try {
+    const res = await new Promise(r => chrome.runtime.sendMessage({ type: "splitView:current" }, r));
+    const pair = res && res.pair;
+    if (!pair || !pair.left || !pair.right) { splitViewBanner.hidden = true; return; }
+    splitViewBanner.hidden = false;
+    splitViewBanner.innerHTML = "";
+    const title = document.createElement("span");
+    title.className = "split-view-banner-title";
+    title.textContent = t("split_view_banner_title");
+    const meta = document.createElement("span");
+    meta.className = "split-view-banner-meta";
+    meta.textContent = `${pair.left.title || t("untitled")} + ${pair.right.title || t("untitled")}`;
+    const actions = document.createElement("div");
+    actions.className = "split-view-banner-actions";
+    const groupBtn = document.createElement("button");
+    groupBtn.textContent = t("split_view_btn_group_pair");
+    groupBtn.addEventListener("click", () => {
+      chrome.tabs.group({ tabIds: [pair.left.id, pair.right.id] }, () => loadData());
+    });
+    actions.appendChild(groupBtn);
+    splitViewBanner.appendChild(title);
+    splitViewBanner.appendChild(meta);
+    splitViewBanner.appendChild(actions);
+  } catch { splitViewBanner.hidden = true; }
+}
+
+/* ── Language Detection & Filter ── */
+
+const langFilterField = document.getElementById("lang-filter-field");
+const langFilter = document.getElementById("lang-filter");
+let tabLanguages = {};
+
+async function detectLanguagesForTabs() {
+  if (!settings.aiEnabled || !settings.featureLanguageDetection) return;
+  const tabIds = allTabs.map(tab => tab.id);
+  if (!tabIds.length) return;
+  try {
+    const result = await new Promise(r => chrome.runtime.sendMessage({ type: "language:detect", tabIds }, r));
+    if (result && result.results) tabLanguages = result.results;
+    populateLangFilter();
+  } catch { /* ignore */ }
+}
+
+function populateLangFilter() {
+  if (!langFilter || !langFilterField) return;
+  const langs = new Set(Object.values(tabLanguages).map(r => r && r.lang).filter(Boolean));
+  if (langs.size < 2) { langFilterField.hidden = true; return; }
+  langFilterField.hidden = false;
+  const current = langFilter.value;
+  while (langFilter.options.length > 1) langFilter.remove(1);
+  for (const lang of [...langs].sort()) {
+    const opt = document.createElement("option");
+    opt.value = lang;
+    opt.textContent = lang.toUpperCase();
+    langFilter.appendChild(opt);
+  }
+  langFilter.value = current || "";
+}
+
+if (langFilter) langFilter.addEventListener("change", () => render());
+
+/* ── Tab Summaries (lazy via IntersectionObserver) ── */
+
+let summaryObserver = null;
+let tabSummaries = {};
+const summaryPending = new Set();
+
+function setupSummaryObserver() {
+  if (!settings.aiEnabled || !settings.featureTabSummaries) return;
+  if (summaryObserver) summaryObserver.disconnect();
+  summaryObserver = new IntersectionObserver((entries) => {
+    const visibleIds = entries
+      .filter(e => e.isIntersecting)
+      .map(e => Number(e.target.dataset.tabId))
+      .filter(id => id && !tabSummaries[id] && !summaryPending.has(id));
+    if (!visibleIds.length) return;
+    visibleIds.forEach(id => summaryPending.add(id));
+    chrome.runtime.sendMessage({ type: "summarize:batch", tabIds: visibleIds }, (res) => {
+      if (res && res.results) {
+        Object.assign(tabSummaries, res.results);
+        for (const [id, summary] of Object.entries(res.results)) {
+          const row = bucketList.querySelector(`[data-tab-id="${id}"]`);
+          if (row && summary) injectSummary(row, summary);
+        }
+      }
+    });
+  }, { rootMargin: "100px" });
+
+  bucketList.querySelectorAll("[data-tab-id]").forEach(row => {
+    const id = Number(row.dataset.tabId);
+    if (tabSummaries[id]) {
+      injectSummary(row, tabSummaries[id]);
+    } else {
+      summaryObserver.observe(row);
+    }
+  });
+}
+
+function injectSummary(row, summary) {
+  if (row.querySelector(".tab-summary")) return;
+  const el = document.createElement("div");
+  el.className = "tab-summary";
+  el.textContent = summary;
+  const info = row.querySelector(".tab-info") || row.querySelector(".bucket-title");
+  if (info) info.appendChild(el);
+}
+
+/* ── Language badges injection ── */
+
+function injectLanguageBadges() {
+  if (!settings.aiEnabled || !settings.featureLanguageDetection) return;
+  const userLang = navigator.language.split("-")[0];
+  bucketList.querySelectorAll("[data-tab-id]").forEach(row => {
+    if (row.querySelector(".lang-badge")) return;
+    const id = Number(row.dataset.tabId);
+    const info = tabLanguages[id];
+    if (!info || !info.lang || info.lang === userLang) return;
+    const badge = document.createElement("span");
+    badge.className = "lang-badge";
+    badge.textContent = info.lang.toUpperCase();
+    const titleEl = row.querySelector(".tab-title") || row.querySelector(".domain-title-line");
+    if (titleEl) titleEl.appendChild(badge);
+  });
+}
+
+/* ── Post-render hook ── */
+
+const _originalRender = render;
+render = function() {
+  _originalRender();
+  // Apply language filter
+  if (langFilter && langFilter.value && Object.keys(tabLanguages).length) {
+    const lang = langFilter.value;
+    bucketList.querySelectorAll("[data-tab-id]").forEach(row => {
+      const id = Number(row.dataset.tabId);
+      const info = tabLanguages[id];
+      if (info && info.lang && info.lang !== lang) {
+        row.style.display = "none";
+      }
+    });
+  }
+  injectLanguageBadges();
+  setupSummaryObserver();
+};
+
+/* ── Post-loadData hook ── */
+
+const _originalLoadData = loadData;
+loadData = async function() {
+  await _originalLoadData();
+  refreshSplitViewBanner();
+  detectLanguagesForTabs();
+};
 
 chrome.tabs.onCreated.addListener(scheduleRefresh);
 chrome.tabs.onRemoved.addListener(scheduleRefresh);

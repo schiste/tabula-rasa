@@ -1,6 +1,7 @@
 const searchInput = document.getElementById("feature-search");
 const featureList = document.getElementById("feature-list");
 const settingsDocs = document.getElementById("settings-docs");
+const toggleableFilter = document.getElementById("toggleable-filter");
 
 let currentSettings = {};
 
@@ -195,7 +196,8 @@ function renderFeatures(term) {
     return;
   }
 
-  const filtered = FEATURES_LIST.filter((f) => matchesFeature(f, term));
+  const onlyToggleable = toggleableFilter && toggleableFilter.checked;
+  const filtered = FEATURES_LIST.filter((f) => matchesFeature(f, term) && (!onlyToggleable || f.toggleable));
   const byCategory = new Map();
   for (const feature of filtered) {
     const category = getCategoryLabel(feature.category);
@@ -359,6 +361,7 @@ function renderAll() {
 }
 
 searchInput.addEventListener("input", renderAll);
+if (toggleableFilter) toggleableFilter.addEventListener("change", renderAll);
 
 async function init() {
   currentSettings = await loadSettings();

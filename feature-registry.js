@@ -318,14 +318,15 @@ const FEATURE_REGISTRY = [
   {
     id: "predictive-preload",
     name: "Predictive Preload",
-    description: "Suggest frequently visited tabs based on time-of-day patterns.",
+    description: "Pre-render frequently visited pages using Speculation Rules API.",
     category: "Insights",
     status: "experimental",
-    tags: ["predictive", "preload", "patterns"],
+    tags: ["predictive", "preload", "patterns", "performance"],
     settingsKey: "featurePredictivePreload",
     toggleable: true,
     tier: "cutting-edge",
-    ui: ["popup.html"]
+    ui: ["popup.html", "settings.html"],
+    settings: ["preloadMinConfidence", "preloadMaxUrls"]
   },
   {
     id: "ai-clustering",
@@ -335,6 +336,78 @@ const FEATURE_REGISTRY = [
     status: "experimental",
     tags: ["ai", "clustering", "topics"],
     settingsKey: "featureAiClustering",
+    toggleable: true,
+    tier: "cutting-edge",
+    ui: ["dashboard.html"]
+  },
+  {
+    id: "tab-summaries",
+    name: "Tab Summaries",
+    description: "Generate content summaries for each tab using the Summarizer API.",
+    category: "Insights",
+    status: "experimental",
+    tags: ["ai", "summary"],
+    settingsKey: "featureTabSummaries",
+    toggleable: true,
+    tier: "cutting-edge",
+    ui: ["dashboard.html"]
+  },
+  {
+    id: "language-detection",
+    name: "Language Detection",
+    description: "Detect tab language and filter tabs by language.",
+    category: "Insights",
+    status: "experimental",
+    tags: ["ai", "language"],
+    settingsKey: "featureLanguageDetection",
+    toggleable: true,
+    tier: "cutting-edge",
+    ui: ["dashboard.html"]
+  },
+  {
+    id: "split-view",
+    name: "Split View",
+    description: "Track and remember split view tab pairs in Chrome.",
+    category: "Productivity",
+    status: "experimental",
+    tags: ["split_view", "window"],
+    settingsKey: "featureSplitView",
+    toggleable: true,
+    tier: "cutting-edge",
+    ui: ["dashboard.html"]
+  },
+  {
+    id: "smart-hibernate",
+    name: "Smart Hibernate",
+    description: "Auto-discard inactive tabs when memory pressure exceeds a threshold.",
+    category: "Memory",
+    status: "experimental",
+    tags: ["hibernate", "memory", "performance"],
+    settingsKey: "featureSmartHibernate",
+    toggleable: true,
+    tier: "cutting-edge",
+    ui: ["settings.html"]
+  },
+  {
+    id: "ai-naming",
+    name: "AI Group Naming",
+    description: "Auto-generate group names using on-device AI.",
+    category: "Insights",
+    status: "experimental",
+    tags: ["ai", "naming", "groups"],
+    settingsKey: "featureAiNaming",
+    toggleable: true,
+    tier: "cutting-edge",
+    ui: ["dashboard.html"]
+  },
+  {
+    id: "ai-search",
+    name: "AI Semantic Search",
+    description: "Search tabs by meaning using on-device AI.",
+    category: "Insights",
+    status: "experimental",
+    tags: ["ai", "semantic", "search"],
+    settingsKey: "featureAiSearch",
     toggleable: true,
     tier: "cutting-edge",
     ui: ["dashboard.html"]
@@ -371,7 +444,7 @@ const SETTINGS_DOCS = [
     label: "Collapse subdomains",
     description: "Group mail.example.com and docs.example.com into example.com.",
     type: "boolean",
-    defaultValue: true,
+    defaultValue: false,
     category: "Dashboard"
   },
   {

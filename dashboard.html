@@ -85,6 +85,11 @@
             <input id="collapse-toggle" type="checkbox" data-ui="collapse-toggle" data-i18n-tooltip="tooltip_collapse_subdomains" data-tooltip="Show www. and bare domains separately" data-tooltip-pos="bottom" />
             <span data-i18n="label_collapse_subdomains">Split subdomains</span>
           </label>
+          <label class="field" id="lang-filter-field" data-ui="lang-filter-field" hidden>
+            <select id="lang-filter" data-ui="lang-filter">
+              <option value="" data-i18n="lang_filter_all">All languages</option>
+            </select>
+          </label>
           <div id="active-filters" class="filter-chips" data-ui="active-filters"></div>
         </div>
       </div>
@@ -108,6 +113,7 @@
     </div>
 
     <main>
+      <div id="split-view-banner" class="split-view-banner" hidden></div>
       <div id="bucket-list" class="bucket-list" data-ui="group-list"></div>
     </main>
 

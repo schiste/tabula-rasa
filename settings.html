@@ -282,6 +282,89 @@
           </div>
         </div>
       </section>
+
+      <!-- ─── 6. AI & Experiments ─── -->
+      <section class="panel" data-ui="ai-panel">
+        <h2 data-i18n="settings_ai_experiments">AI &amp; Experiments</h2>
+        <div class="panel-body">
+          <h3 class="panel-section-title" data-i18n="settings_sub_ai">On-device AI</h3>
+          <div class="panel-row">
+            <label class="field toggle">
+              <input id="ai-enabled" type="checkbox" data-i18n-tooltip="tooltip_ai_enabled" data-tooltip="Enable on-device AI features (requires Chrome 138+ with Gemini Nano)" data-tooltip-pos="bottom" />
+              <span data-i18n="label_ai_enabled">Enable AI features</span>
+            </label>
+          </div>
+          <div id="ai-sub-toggles" class="panel-row">
+            <label class="field toggle">
+              <input id="ai-naming" type="checkbox" />
+              <span data-i18n="label_ai_naming">Auto-name tab groups</span>
+            </label>
+            <label class="field toggle">
+              <input id="ai-search" type="checkbox" />
+              <span data-i18n="label_ai_search">Semantic tab search</span>
+            </label>
+            <label class="field toggle">
+              <input id="ai-session-summary" type="checkbox" />
+              <span data-i18n="label_ai_session_summary">Session summaries</span>
+            </label>
+            <label class="field toggle">
+              <input id="ai-tab-summaries" type="checkbox" />
+              <span data-i18n="label_ai_tab_summaries">Tab content summaries</span>
+            </label>
+            <label class="field toggle">
+              <input id="ai-language-detection" type="checkbox" />
+              <span data-i18n="label_ai_language_detection">Language detection &amp; filtering</span>
+            </label>
+            <label class="field toggle">
+              <input id="ai-clustering" type="checkbox" />
+              <span data-i18n="label_ai_clustering">AI tab clustering</span>
+            </label>
+          </div>
+
+          <hr class="panel-divider" />
+          <h3 class="panel-section-title" data-i18n="settings_sub_hibernate">Smart Hibernate</h3>
+          <div class="panel-row">
+            <label class="field toggle">
+              <input id="smart-hibernate-enabled" type="checkbox" data-i18n-tooltip="tooltip_smart_hibernate" data-tooltip="Automatically discard inactive tabs when memory is under pressure" data-tooltip-pos="bottom" />
+              <span data-i18n="label_smart_hibernate">Auto-discard under memory pressure</span>
+            </label>
+            <label class="field">
+              <span data-i18n="label_hibernate_threshold">Memory threshold (%)</span>
+              <input id="hibernate-threshold" type="number" min="50" max="95" step="5" value="80" />
+            </label>
+            <label class="field">
+              <span data-i18n="label_hibernate_min_age">Min idle (minutes)</span>
+              <input id="hibernate-min-age" type="number" min="5" max="120" step="5" value="30" />
+            </label>
+          </div>
+
+          <hr class="panel-divider" />
+          <h3 class="panel-section-title" data-i18n="settings_sub_preload">Predictive Preload</h3>
+          <div class="panel-row">
+            <label class="field toggle">
+              <input id="predictive-preload-enabled" type="checkbox" data-i18n-tooltip="tooltip_predictive_preload" data-tooltip="Pre-render pages you visit regularly at this time of day" data-tooltip-pos="bottom" />
+              <span data-i18n="label_predictive_preload">Pre-render predicted pages</span>
+            </label>
+            <label class="field">
+              <span data-i18n="label_preload_min_confidence">Min visits to trigger</span>
+              <input id="preload-min-confidence" type="number" min="2" max="20" step="1" value="5" />
+            </label>
+            <label class="field">
+              <span data-i18n="label_preload_max_urls">Max pre-rendered pages</span>
+              <input id="preload-max-urls" type="number" min="1" max="5" step="1" value="3" />
+            </label>
+          </div>
+
+          <hr class="panel-divider" />
+          <h3 class="panel-section-title" data-i18n="settings_sub_split_view">Split View</h3>
+          <div class="panel-row">
+            <label class="field toggle">
+              <input id="split-view-enabled" type="checkbox" data-i18n-tooltip="tooltip_split_view" data-tooltip="Track tab pairs opened in Chrome Split View" data-tooltip-pos="bottom" />
+              <span data-i18n="label_split_view">Track split view tab pairs</span>
+            </label>
+          </div>
+        </div>
+      </section>
     </main>
 
     <script src="settings.js"></script>

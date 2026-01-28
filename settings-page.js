@@ -867,6 +867,7 @@ async function init() {
   pinnedGuardianToggle.checked = !!settings.featurePinnedGuardian;
   renderBudgets();
   renderWorkspaces();
+  applyAiSettings();
 }
 
 saveSessionButton.addEventListener("click", () => saveSession());
@@ -1118,6 +1119,68 @@ async function renderWorkspaces() {
     workspaceListEl.appendChild(item);
   }
 }
+
+/* ── AI & Experiments toggles ── */
+
+const aiEnabledToggle = document.getElementById("ai-enabled");
+const aiSubToggles = document.getElementById("ai-sub-toggles");
+const aiNamingToggle = document.getElementById("ai-naming");
+const aiSearchToggle = document.getElementById("ai-search");
+const aiSessionSummaryToggle = document.getElementById("ai-session-summary");
+const aiTabSummariesToggle = document.getElementById("ai-tab-summaries");
+const aiLanguageDetectionToggle = document.getElementById("ai-language-detection");
+const aiClusteringToggle = document.getElementById("ai-clustering");
+const smartHibernateToggle = document.getElementById("smart-hibernate-enabled");
+const hibernateThresholdInput = document.getElementById("hibernate-threshold");
+const hibernateMinAgeInput = document.getElementById("hibernate-min-age");
+const predictivePreloadToggle = document.getElementById("predictive-preload-enabled");
+const preloadMinConfidenceInput = document.getElementById("preload-min-confidence");
+const preloadMaxUrlsInput = document.getElementById("preload-max-urls");
+const splitViewToggle = document.getElementById("split-view-enabled");
+
+function syncAiSubToggles() {
+  const on = aiEnabledToggle && aiEnabledToggle.checked;
+  if (aiSubToggles) {
+    aiSubToggles.style.opacity = on ? "" : "0.5";
+    aiSubToggles.style.pointerEvents = on ? "" : "none";
+  }
+  [aiNamingToggle, aiSearchToggle, aiSessionSummaryToggle, aiTabSummariesToggle, aiLanguageDetectionToggle, aiClusteringToggle].forEach(el => {
+    if (el) el.disabled = !on;
+  });
+}
+
+function applyAiSettings() {
+  if (aiEnabledToggle) aiEnabledToggle.checked = settings.aiEnabled;
+  if (aiNamingToggle) aiNamingToggle.checked = settings.featureAiNaming;
+  if (aiSearchToggle) aiSearchToggle.checked = settings.featureAiSearch;
+  if (aiSessionSummaryToggle) aiSessionSummaryToggle.checked = settings.featureAiSessionSummary;
+  if (aiTabSummariesToggle) aiTabSummariesToggle.checked = settings.featureTabSummaries;
+  if (aiLanguageDetectionToggle) aiLanguageDetectionToggle.checked = settings.featureLanguageDetection;
+  if (aiClusteringToggle) aiClusteringToggle.checked = settings.featureAiClustering;
+  if (smartHibernateToggle) smartHibernateToggle.checked = settings.featureSmartHibernate;
+  if (hibernateThresholdInput) hibernateThresholdInput.value = String(settings.hibernateMemoryThreshold);
+  if (hibernateMinAgeInput) hibernateMinAgeInput.value = String(settings.hibernateMinAgeMinutes);
+  if (predictivePreloadToggle) predictivePreloadToggle.checked = settings.featurePredictivePreload;
+  if (preloadMinConfidenceInput) preloadMinConfidenceInput.value = String(settings.preloadMinConfidence);
+  if (preloadMaxUrlsInput) preloadMaxUrlsInput.value = String(settings.preloadMaxUrls);
+  if (splitViewToggle) splitViewToggle.checked = settings.featureSplitView;
+  syncAiSubToggles();
+}
+
+if (aiEnabledToggle) aiEnabledToggle.addEventListener("change", () => { updateSetting("aiEnabled", aiEnabledToggle.checked); syncAiSubToggles(); });
+if (aiNamingToggle) aiNamingToggle.addEventListener("change", () => updateSetting("featureAiNaming", aiNamingToggle.checked));
+if (aiSearchToggle) aiSearchToggle.addEventListener("change", () => updateSetting("featureAiSearch", aiSearchToggle.checked));
+if (aiSessionSummaryToggle) aiSessionSummaryToggle.addEventListener("change", () => updateSetting("featureAiSessionSummary", aiSessionSummaryToggle.checked));
+if (aiTabSummariesToggle) aiTabSummariesToggle.addEventListener("change", () => updateSetting("featureTabSummaries", aiTabSummariesToggle.checked));
+if (aiLanguageDetectionToggle) aiLanguageDetectionToggle.addEventListener("change", () => updateSetting("featureLanguageDetection", aiLanguageDetectionToggle.checked));
+if (aiClusteringToggle) aiClusteringToggle.addEventListener("change", () => updateSetting("featureAiClustering", aiClusteringToggle.checked));
+if (smartHibernateToggle) smartHibernateToggle.addEventListener("change", () => updateSetting("featureSmartHibernate", smartHibernateToggle.checked));
+if (hibernateThresholdInput) hibernateThresholdInput.addEventListener("change", () => updateSetting("hibernateMemoryThreshold", Number(hibernateThresholdInput.value) || 80));
+if (hibernateMinAgeInput) hibernateMinAgeInput.addEventListener("change", () => updateSetting("hibernateMinAgeMinutes", Number(hibernateMinAgeInput.value) || 30));
+if (predictivePreloadToggle) predictivePreloadToggle.addEventListener("change", () => updateSetting("featurePredictivePreload", predictivePreloadToggle.checked));
+if (preloadMinConfidenceInput) preloadMinConfidenceInput.addEventListener("change", () => updateSetting("preloadMinConfidence", Number(preloadMinConfidenceInput.value) || 5));
+if (preloadMaxUrlsInput) preloadMaxUrlsInput.addEventListener("change", () => updateSetting("preloadMaxUrls", Number(preloadMaxUrlsInput.value) || 3));
+if (splitViewToggle) splitViewToggle.addEventListener("change", () => updateSetting("featureSplitView", splitViewToggle.checked));
 
 workspaceSaveButton.addEventListener("click", async () => {
   const name = workspaceNameInput.value.trim() || t("workspace_default_name", formatDateTime(Date.now()));

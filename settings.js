@@ -2,7 +2,7 @@ const SETTINGS_DEFAULTS = {
   scope: "all",
   search: "",
   minTabs: 1,
-  collapseSubdomains: true,
+  collapseSubdomains: false,
   viewMode: "group-domain",
   groupByGroup: true,
   groupByDomain: true,
@@ -56,6 +56,22 @@ const SETTINGS_DEFAULTS = {
   featureWindowProfiles: false,
   featurePredictivePreload: false,
   featureAiClustering: false,
+
+  /* ── AI master toggle ── */
+  aiEnabled: false,
+  featureAiNaming: false,
+  featureAiSearch: false,
+  featureAiSessionSummary: false,
+  featureTabSummaries: false,
+  featureLanguageDetection: false,
+
+  /* ── Experiments ── */
+  featureSplitView: false,
+  featureSmartHibernate: false,
+  hibernateMemoryThreshold: 80,
+  hibernateMinAgeMinutes: 30,
+  preloadMinConfidence: 5,
+  preloadMaxUrls: 3,
 
   /* ── Feature-specific settings ── */
   domainBudgets: {},

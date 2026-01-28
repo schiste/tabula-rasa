@@ -1084,3 +1084,86 @@ main {
   font-weight: 500;
   margin-inline-start: 6px;
 }
+
+/* ── Tab summaries ── */
+
+.tab-summary {
+  font-style: italic;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 480px;
+  opacity: 0.85;
+}
+
+/* ── Language badge ── */
+
+.lang-badge {
+  font-size: 10px;
+  text-transform: uppercase;
+  color: var(--muted);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 1px 4px;
+  letter-spacing: 0.04em;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* ── Split view banner ── */
+
+.split-view-banner[hidden] {
+  display: none;
+}
+
+.split-view-banner {
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 16px;
+  margin-bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.split-view-banner-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.split-view-banner-meta {
+  font-size: 12px;
+  color: var(--muted);
+  flex: 1;
+}
+
+.split-view-banner-actions {
+  display: flex;
+  gap: 6px;
+}
+
+/* ── Memory bar ── */
+
+.memory-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+  width: 80px;
+  flex-shrink: 0;
+}
+
+.memory-bar-fill {
+  height: 100%;
+  border-radius: 3px;
+  transition: width 300ms ease, background 300ms ease;
+}
+
+.memory-bar-fill.ok { background: #22c55e; }
+.memory-bar-fill.warn { background: #eab308; }
+.memory-bar-fill.critical { background: #ef4444; }
