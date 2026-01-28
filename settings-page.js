@@ -868,6 +868,7 @@ async function init() {
   renderBudgets();
   renderWorkspaces();
   applyAiSettings();
+  detectAiCapabilities();
 }
 
 saveSessionButton.addEventListener("click", () => saveSession());
@@ -1165,6 +1166,35 @@ function applyAiSettings() {
   if (preloadMaxUrlsInput) preloadMaxUrlsInput.value = String(settings.preloadMaxUrls);
   if (splitViewToggle) splitViewToggle.checked = settings.featureSplitView;
   syncAiSubToggles();
+}
+
+function detectAiCapabilities() {
+  const statusEl = document.getElementById("ai-status");
+  if (!statusEl) return;
+  while (statusEl.firstChild) statusEl.removeChild(statusEl.firstChild);
+
+  const checks = [
+    { label: "Prompt API (Gemini Nano)", test: () => typeof self.ai !== "undefined" && !!self.ai.languageModel, blocks: [aiEnabledToggle] },
+    { label: "Summarizer API", test: () => typeof self.ai !== "undefined" && !!self.ai.summarizer, blocks: [aiTabSummariesToggle] },
+  ];
+
+  for (const check of checks) {
+    const available = check.test();
+    const msg = document.createElement("div");
+    msg.className = available ? "ai-status-msg available" : "ai-status-msg unavailable";
+    if (available) {
+      msg.textContent = "\u2713 " + check.label;
+    } else {
+      msg.textContent = "\u2717 " + check.label + " \u2014 " + t("ai_status_hint");
+      for (const toggle of check.blocks) {
+        if (toggle) { toggle.disabled = true; toggle.checked = false; }
+      }
+    }
+    statusEl.appendChild(msg);
+  }
+
+  // If master is blocked, grey out all sub-toggles
+  if (aiEnabledToggle && aiEnabledToggle.disabled) syncAiSubToggles();
 }
 
 if (aiEnabledToggle) aiEnabledToggle.addEventListener("change", () => { updateSetting("aiEnabled", aiEnabledToggle.checked); syncAiSubToggles(); });

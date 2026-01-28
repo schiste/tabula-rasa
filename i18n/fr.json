@@ -75,6 +75,7 @@
   "split_view_btn_reopen_pair": "Réouvrir",
   "memory_bar_label": "Mémoire",
   "memory_bar_ok": "OK",
+  "ai_status_hint": "Activer dans chrome://flags \u2192 Optimization Guide On Device Model / Prompt API pour Gemini Nano",
   "ai_search_btn": "Recherche IA",
   "ai_search_no_results": "Aucun résultat IA trouvé.",
   "tab_summary_loading": "Résumé en cours…",

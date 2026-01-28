@@ -76,6 +76,7 @@
   "memory_bar_label": "Memory",
   "memory_bar_ok": "OK",
   "tabs_hibernated": "$1 tabs hibernated this session",
+  "ai_status_hint": "Enable in chrome://flags \u2192 Optimization Guide On Device Model / Prompt API for Gemini Nano",
   "ai_search_btn": "AI Search",
   "ai_search_no_results": "No AI matches found.",
   "tab_summary_loading": "Summarizing…",
