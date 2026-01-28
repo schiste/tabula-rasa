@@ -735,9 +735,10 @@ main {
 
 .tab-info {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: 10px;
   min-width: 0;
+  flex: 1;
 }
 
 .tab-title {
@@ -746,8 +747,9 @@ main {
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
+  flex-shrink: 1;
   transition: color 120ms ease;
 }
 
@@ -771,18 +773,16 @@ main {
 }
 
 .tab-meta-line {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 10px;
-  flex-wrap: nowrap;
-  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .tab-url {
-  max-width: 520px;
+  max-width: 360px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1094,8 +1094,9 @@ main {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 480px;
-  opacity: 0.85;
+  max-width: 280px;
+  opacity: 0.75;
+  display: inline-block;
 }
 
 /* ── Language badge ── */

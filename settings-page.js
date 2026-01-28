@@ -1144,7 +1144,7 @@ function syncAiSubToggles() {
     aiSubToggles.style.opacity = on ? "" : "0.5";
     aiSubToggles.style.pointerEvents = on ? "" : "none";
   }
-  [aiNamingToggle, aiSearchToggle, aiSessionSummaryToggle, aiTabSummariesToggle, aiLanguageDetectionToggle, aiClusteringToggle].forEach(el => {
+  [aiNamingToggle, aiSearchToggle, aiSessionSummaryToggle, aiTabSummariesToggle, aiClusteringToggle].forEach(el => {
     if (el) el.disabled = !on;
   });
 }

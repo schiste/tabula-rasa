@@ -1542,7 +1542,7 @@ const langFilter = document.getElementById("lang-filter");
 let tabLanguages = {};
 
 async function detectLanguagesForTabs() {
-  if (!settings.aiEnabled || !settings.featureLanguageDetection) return;
+  if (!settings.featureLanguageDetection) return;
   const tabIds = allTabs.map(tab => tab.id);
   if (!tabIds.length) return;
   try {
@@ -1609,17 +1609,17 @@ function setupSummaryObserver() {
 
 function injectSummary(row, summary) {
   if (row.querySelector(".tab-summary")) return;
-  const el = document.createElement("div");
+  const el = document.createElement("span");
   el.className = "tab-summary";
   el.textContent = summary;
-  const info = row.querySelector(".tab-info") || row.querySelector(".bucket-title");
-  if (info) info.appendChild(el);
+  const meta = row.querySelector(".tab-meta-line") || row.querySelector(".tab-meta");
+  if (meta) meta.appendChild(el);
 }
 
 /* ── Language badges injection ── */
 
 function injectLanguageBadges() {
-  if (!settings.aiEnabled || !settings.featureLanguageDetection) return;
+  if (!settings.featureLanguageDetection) return;
   const userLang = navigator.language.split("-")[0];
   bucketList.querySelectorAll("[data-tab-id]").forEach(row => {
     if (row.querySelector(".lang-badge")) return;

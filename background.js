@@ -1334,7 +1334,7 @@ function domainBasedClustering(tabs) {
 const TAB_LANGUAGE_CACHE_KEY = "tabLanguageCache";
 
 async function detectTabLanguage(tabId) {
-  if (!settingsCache.aiEnabled || !settingsCache.featureLanguageDetection) return null;
+  if (!settingsCache.featureLanguageDetection) return null;
   try {
     const tab = await chrome.tabs.get(tabId).catch(() => null);
     if (!tab || !isWebUrl(tab.url)) return null;
