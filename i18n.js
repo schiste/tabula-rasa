@@ -89,7 +89,11 @@ function applyI18n(root) {
   for (var j = 0; j < tooltips.length; j++) {
     var tip = tooltips[j];
     var tKey = tip.getAttribute("data-i18n-tooltip");
-    if (tKey) tip.setAttribute("data-tooltip", t(tKey));
+    if (tKey) {
+      var tooltipText = t(tKey);
+      tip.setAttribute("data-tooltip", tooltipText);
+      tip.setAttribute("title", tooltipText);
+    }
   }
   var placeholders = root.querySelectorAll("[data-i18n-placeholder]");
   for (var k = 0; k < placeholders.length; k++) {

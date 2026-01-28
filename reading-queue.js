@@ -60,6 +60,7 @@ function renderQueue(queue) {
     const removeBtn = document.createElement("button");
     removeBtn.className = "btn-danger";
     removeBtn.textContent = "\u00d7";
+    removeBtn.setAttribute("aria-label", t("aria_remove_queue_item", item.title || item.url || t("untitled")));
     removeBtn.addEventListener("click", async () => {
       await chrome.runtime.sendMessage({ type: "readingQueue:remove", id: item.id });
       loadQueue();

@@ -6,9 +6,48 @@ const topDomainsList = document.getElementById("top-domains");
 const countersList = document.getElementById("automation-counters");
 const historyTable = document.getElementById("history-table");
 const captureButton = document.getElementById("capture-snapshot");
+const statusEl = document.getElementById("analytics-status");
+const rangeSelect = document.getElementById("range-select");
+const rangeNote = document.getElementById("range-note");
+
+const COUNTER_LABELS = {
+  tabsClosedManual: "analytics_counter_tabsClosedManual",
+  sessionsSaved: "analytics_counter_sessionsSaved",
+  sessionsRestored: "analytics_counter_sessionsRestored",
+  duplicatesClosedManual: "analytics_counter_duplicatesClosedManual",
+  focusExisting: "analytics_counter_focusExisting",
+  duplicatesAutoClosed: "analytics_counter_duplicatesAutoClosed",
+  oldTabsDiscarded: "analytics_counter_oldTabsDiscarded",
+  oldTabsGrouped: "analytics_counter_oldTabsGrouped",
+  closeOldTabsClosed: "analytics_counter_closeOldTabsClosed",
+  autoGrouped: "analytics_counter_autoGrouped",
+  snoozed: "analytics_counter_snoozed",
+  snoozeRestored: "analytics_counter_snoozeRestored",
+  domainBudgetClosed: "analytics_counter_domainBudgetClosed",
+  tabsDiscarded: "analytics_counter_tabsDiscarded",
+  tabsHibernated: "analytics_counter_tabsHibernated"
+};
+
+let statusTimer = null;
+let analyticsHistory = [];
+let currentSnapshot = null;
+let rangeDays = 7;
 
 function formatNumber(value) {
   return new Intl.NumberFormat().format(value);
+}
+
+function getDateKey(timestamp = Date.now()) {
+  const d = new Date(timestamp);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function getEntryDateKey(entry) {
+  if (entry && entry.timestamp) return getDateKey(entry.timestamp);
+  return entry && (entry.dateLocal || entry.date) || "";
 }
 
 function computeSnapshot(tabs, groups, settings) {
@@ -126,6 +165,30 @@ function renderTopDomains(domainCounts) {
   }
 }
 
+function buildDomainCountsFromHistory(history) {
+  const counts = new Map();
+  for (const entry of history) {
+    const list = Array.isArray(entry.topDomains) ? entry.topDomains : [];
+    for (const item of list) {
+      if (!item || !item.domain) continue;
+      counts.set(item.domain, (counts.get(item.domain) || 0) + (item.count || 0));
+    }
+  }
+  return counts;
+}
+
+function renderTopDomainsForRange(history) {
+  const counts = buildDomainCountsFromHistory(history);
+  const todayKey = getDateKey();
+  const hasToday = history.some((entry) => getEntryDateKey(entry) === todayKey);
+  if (!hasToday && currentSnapshot && currentSnapshot.domainCounts) {
+    for (const [domain, count] of currentSnapshot.domainCounts.entries()) {
+      counts.set(domain, (counts.get(domain) || 0) + count);
+    }
+  }
+  renderTopDomains(counts);
+}
+
 async function renderCounters() {
   const data = await chrome.storage.local.get({ [ANALYTICS_KEY]: {} });
   const counters = data[ANALYTICS_KEY] || {};
@@ -144,7 +207,10 @@ async function renderCounters() {
     const item = document.createElement("div");
     item.className = "panel-item";
     const name = document.createElement("div");
-    name.textContent = key;
+    const labelKey = COUNTER_LABELS[key];
+    let label = labelKey ? t(labelKey) : key;
+    if (labelKey && label === labelKey) label = key;
+    name.textContent = label;
     const meta = document.createElement("div");
     meta.className = "panel-item-meta";
     meta.textContent = formatNumber(value);
@@ -164,8 +230,14 @@ function renderHistory(history) {
     return;
   }
 
-  const table = document.createElement("div");
-  table.className = "analytics-table-grid";
+  const table = document.createElement("table");
+  table.className = "analytics-table";
+  table.setAttribute("role", "table");
+
+  const caption = document.createElement("caption");
+  caption.className = "sr-only";
+  caption.textContent = t("analytics_history");
+  table.appendChild(caption);
 
   const header = [
     t("analytics_header_date"),
@@ -178,17 +250,24 @@ function renderHistory(history) {
     t("analytics_header_old"),
     t("analytics_header_close_old")
   ];
+  const thead = document.createElement("thead");
+  const headRow = document.createElement("tr");
   for (const text of header) {
-    const cell = document.createElement("div");
+    const cell = document.createElement("th");
     cell.className = "analytics-header-cell";
+    cell.scope = "col";
     cell.textContent = text;
-    table.appendChild(cell);
+    headRow.appendChild(cell);
   }
+  thead.appendChild(headRow);
+  table.appendChild(thead);
+
+  const tbody = document.createElement("tbody");
 
   for (const entry of history) {
     const totals = entry.totals || {};
     const row = [
-      entry.date || "",
+      formatHistoryDate(entry),
       totals.totalTabs,
       totals.webTabs,
       totals.pinnedTabs,
@@ -198,21 +277,68 @@ function renderHistory(history) {
       totals.oldTabs,
       totals.closeOldTabs
     ];
+    const tr = document.createElement("tr");
     for (const value of row) {
-      const cell = document.createElement("div");
+      const cell = document.createElement("td");
       cell.className = "analytics-cell";
       cell.textContent = typeof value === "number" ? formatNumber(value) : value || "0";
-      table.appendChild(cell);
+      tr.appendChild(cell);
     }
+    tbody.appendChild(tr);
   }
 
+  table.appendChild(tbody);
   historyTable.appendChild(table);
+}
+
+function formatHistoryDate(entry) {
+  if (entry && entry.timestamp) {
+    const d = new Date(entry.timestamp);
+    if (!Number.isNaN(d.getTime())) return d.toLocaleDateString();
+  }
+  const raw = entry && (entry.dateLocal || entry.date);
+  if (raw && /^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const parts = raw.split("-");
+    const year = Number(parts[0]);
+    const month = Number(parts[1]) - 1;
+    const day = Number(parts[2]);
+    const d = new Date(year, month, day);
+    if (!Number.isNaN(d.getTime())) return d.toLocaleDateString();
+  }
+  return raw || "";
+}
+
+function filterHistoryByRange(history, days) {
+  if (!days || !history.length) return history.slice();
+  const cutoff = new Date();
+  cutoff.setHours(0, 0, 0, 0);
+  cutoff.setDate(cutoff.getDate() - (days - 1));
+  const cutoffMs = cutoff.getTime();
+  return history.filter((entry) => {
+    const ts = entry && entry.timestamp;
+    if (typeof ts === "number") return ts >= cutoffMs;
+    return false;
+  });
+}
+
+function updateRangeNote() {
+  if (!rangeNote) return;
+  rangeNote.textContent = t("analytics_range_note", rangeDays);
+}
+
+function applyRange() {
+  const filtered = filterHistoryByRange(analyticsHistory, rangeDays);
+  const sorted = filtered.slice().sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+  renderHistory(sorted);
+  renderTopDomainsForRange(filtered);
+  renderHeatmap(rangeDays);
+  updateRangeNote();
 }
 
 async function loadHistory() {
   const data = await chrome.storage.local.get({ [ANALYTICS_HISTORY_KEY]: [] });
-  const history = Array.isArray(data[ANALYTICS_HISTORY_KEY]) ? data[ANALYTICS_HISTORY_KEY] : [];
-  renderHistory(history.slice(-14).reverse());
+  analyticsHistory = Array.isArray(data[ANALYTICS_HISTORY_KEY]) ? data[ANALYTICS_HISTORY_KEY] : [];
+  applyRange();
 }
 
 async function loadLive() {
@@ -222,12 +348,21 @@ async function loadLive() {
     loadSettings()
   ]);
   const snapshot = computeSnapshot(tabs, groups, settings);
+  currentSnapshot = snapshot;
   renderLive(snapshot);
-  renderTopDomains(snapshot.domainCounts);
+  if (analyticsHistory.length) {
+    applyRange();
+  } else {
+    renderTopDomains(snapshot.domainCounts);
+  }
 }
 
 async function captureSnapshot() {
-  await chrome.runtime.sendMessage({ type: "analytics:snapshot" });
+  const res = await chrome.runtime.sendMessage({ type: "analytics:snapshot" });
+  if (!res || !res.ok) {
+    showStatus(t("analytics_snapshot_failed"), "error");
+    return;
+  }
   await loadHistory();
   await loadLive();
 }
@@ -240,17 +375,19 @@ function getLocalizedDays() {
   return [t("day_sun"), t("day_mon"), t("day_tue"), t("day_wed"), t("day_thu"), t("day_fri"), t("day_sat")];
 }
 
-async function renderHeatmap() {
+async function renderHeatmap(rangeDays) {
   const settings = await loadSettings();
   if (!settings.featureHeatmap) return;
 
-  const res = await chrome.runtime.sendMessage({ type: "heatmap:get" });
+  const res = await chrome.runtime.sendMessage({ type: "heatmap:get", rangeDays });
   if (!res || !res.ok) return;
   const heatmap = res.heatmap || {};
   const panel = document.getElementById("heatmap-panel");
   const grid = document.getElementById("heatmap-grid");
+  const summary = document.getElementById("heatmap-summary");
   panel.style.display = "";
   clearElement(grid);
+  if (summary) clearElement(summary);
 
   // Find max for color scaling
   let max = 1;
@@ -283,19 +420,81 @@ async function renderHeatmap() {
       const intensity = count / max;
       const cell = document.createElement("div");
       cell.className = "heatmap-cell";
-      cell.title = t("heatmap_cell", getLocalizedDays()[d], h, count);
+      const label = t("heatmap_cell", getLocalizedDays()[d], h, count);
+      cell.title = label;
+      cell.setAttribute("aria-label", label);
+      cell.setAttribute("role", "img");
       cell.style.backgroundColor = `rgba(76, 175, 80, ${Math.max(0.05, intensity)})`;
       grid.appendChild(cell);
     }
   }
+
+  if (summary) {
+    const entries = [];
+    for (const [key, value] of Object.entries(heatmap)) {
+      if (!value) continue;
+      const parts = key.split(":");
+      const day = Number(parts[0]);
+      const hour = Number(parts[1]);
+      if (Number.isNaN(day) || Number.isNaN(hour)) continue;
+      entries.push({ day, hour, count: value });
+    }
+    entries.sort((a, b) => b.count - a.count);
+    const title = document.createElement("div");
+    title.className = "heatmap-summary-title";
+    title.textContent = t("heatmap_top_hours");
+    summary.appendChild(title);
+
+    if (!entries.length) {
+      const empty = document.createElement("div");
+      empty.className = "heatmap-summary-empty";
+      empty.textContent = t("heatmap_top_hours_empty");
+      summary.appendChild(empty);
+    } else {
+      const list = document.createElement("ul");
+      list.className = "heatmap-summary-list";
+      for (const item of entries.slice(0, 5)) {
+        const li = document.createElement("li");
+        li.textContent = t("heatmap_cell", getLocalizedDays()[item.day], item.hour, item.count);
+        list.appendChild(li);
+      }
+      summary.appendChild(list);
+    }
+  }
+}
+
+function showStatus(message, type) {
+  if (!statusEl) return;
+  statusEl.textContent = message;
+  statusEl.hidden = false;
+  statusEl.classList.toggle("status-message--error", type === "error");
+  if (statusTimer) clearTimeout(statusTimer);
+  statusTimer = setTimeout(() => {
+    statusEl.hidden = true;
+    statusEl.classList.remove("status-message--error");
+  }, 4000);
+}
+
+async function loadRangePreference() {
+  rangeDays = Number(await getLocal("analyticsRangeDays", 7)) || 7;
+  if (rangeSelect) rangeSelect.value = String(rangeDays);
+  updateRangeNote();
+}
+
+if (rangeSelect) {
+  rangeSelect.addEventListener("change", async () => {
+    rangeDays = Number(rangeSelect.value) || 7;
+    await setLocal("analyticsRangeDays", rangeDays);
+    applyRange();
+  });
 }
 
 async function init() {
   await initI18n();
+  await loadRangePreference();
   await loadLive();
   await renderCounters();
   await loadHistory();
-  await renderHeatmap();
 }
 
 init();

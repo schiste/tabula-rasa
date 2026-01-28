@@ -81,7 +81,10 @@ const SETTINGS_DEFAULTS = {
 
   /* ── Appearance ── */
   theme: "system",
-  language: "en-US"
+  language: "en-US",
+  achievementsDateStyle: "relative",
+  achievementsDateFormat: "locale",
+  achievementsDateClock: "24h"
 };
 
 const SUPPORTED_LOCALES = [

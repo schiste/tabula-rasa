@@ -1,0 +1,121 @@
+body[data-page="achievements"] {
+  background: radial-gradient(circle at 12% 0%, var(--page-accent-glow), transparent 55%),
+    var(--bg);
+}
+
+.achievements-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding-top: 18px;
+}
+
+.achievements-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.achievements-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+}
+
+.achievement-summary-card {
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-soft);
+}
+
+.achievement-summary-value {
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.achievement-summary-label {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 4px;
+}
+
+.achievements-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 14px;
+}
+
+.achievement-card {
+  border-radius: 16px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.achievement-card.unlocked {
+  border-color: var(--accent);
+}
+
+.achievement-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.achievement-name {
+  font-weight: 600;
+}
+
+.achievement-status {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.achievement-card.unlocked .achievement-status {
+  color: var(--accent-strong);
+}
+
+.achievement-description {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.achievement-progress {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(15, 118, 110, 0.12);
+  overflow: hidden;
+}
+
+.achievement-progress-bar {
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  transition: width 200ms ease;
+}
+
+.achievement-progress-meta {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.achievement-unlocked-date {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.achievement-reason {
+  font-size: 12px;
+  color: var(--muted);
+  border-top: 1px dashed var(--border);
+  padding-top: 8px;
+}

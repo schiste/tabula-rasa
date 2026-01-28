@@ -6,9 +6,9 @@
   font-size: 13px;
   line-height: 1.5;
 
-  --bg: #f6f3ef;
-  --bg-raised: rgba(255, 255, 255, 0.72);
-  --bg-input: rgba(255, 255, 255, 0.5);
+  --bg: #ffffff;
+  --bg-raised: #ffffff;
+  --bg-input: #ffffff;
   --text: #1f1b16;
   --muted: #6e6258;
   --border: rgba(31, 27, 22, 0.08);
@@ -70,6 +70,18 @@ body {
   background: var(--bg);
   color: var(--text);
   animation: fadeIn 150ms ease-out;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 @keyframes fadeIn {
@@ -343,4 +355,12 @@ footer {
 [data-tooltip]:focus-visible::after {
   opacity: 1;
   transform: translateX(-50%) translateY(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
 }

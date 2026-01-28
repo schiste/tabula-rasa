@@ -1,0 +1,62 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title data-i18n="page_title_achievements">Tabula Rasa Achievements</title>
+    <link rel="stylesheet" href="settings.css" />
+    <link rel="stylesheet" href="achievements.css" />
+    <script src="theme.js"></script>
+  </head>
+  <body data-page="achievements">
+    <header data-ui="achievements-header">
+      <div>
+        <h1 data-i18n="nav_achievements">Achievements</h1>
+        <p class="subtitle" data-i18n="subtitle_achievements">Unlock milestones from your browsing habits.</p>
+      </div>
+      <div class="header-actions">
+        <a class="header-link" href="dashboard.html" data-i18n="nav_dashboard">Dashboard</a>
+        <a class="header-link" href="settings.html" data-i18n="nav_settings">Settings</a>
+        <a class="header-link" href="features.html" data-i18n="nav_features">Features</a>
+        <a class="header-link" href="analytics.html" data-i18n="nav_analytics">Analytics</a>
+        <span class="header-link current" aria-current="page" data-i18n="nav_achievements">Achievements</span>
+        <a class="header-link" href="reading-queue.html" data-i18n="nav_reading_queue">Reading Queue</a>
+        <a class="header-link" href="activity.html" data-i18n="nav_activity">Activity</a>
+      </div>
+    </header>
+
+    <main class="achievements-layout">
+      <section class="panel panel--hero" data-ui="achievements-overview">
+        <div class="panel-header">
+          <h2 data-i18n="achievements_overview">Overview</h2>
+          <div class="panel-header-meta achievements-controls">
+            <button id="achievements-refresh" class="btn-primary" data-ui="achievements-refresh" data-i18n-tooltip="tooltip_refresh_achievements" data-tooltip="Recompute achievements from current tabs" data-tooltip-pos="bottom" data-i18n="btn_refresh_achievements">Refresh</button>
+            <div id="achievements-status" class="status-message" role="status" aria-live="polite" aria-atomic="true" hidden></div>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div id="achievements-summary" class="achievements-summary" data-ui="achievements-summary"></div>
+        </div>
+      </section>
+
+      <section class="panel" data-ui="achievements-list-panel">
+        <h2 data-i18n="achievements_list">Achievements</h2>
+        <div class="panel-body">
+          <div id="achievements-list" class="achievements-list" data-ui="achievements-list"></div>
+        </div>
+      </section>
+    </main>
+
+    <div id="achievement-toast" class="toast" data-ui="achievement-toast" role="status" aria-live="polite" aria-atomic="true" hidden>
+      <span id="achievement-text" data-ui="achievement-text"></span>
+      <button id="achievement-view" data-ui="achievement-view" data-i18n="btn_view_achievements">View</button>
+    </div>
+
+    <script src="feature-registry.js"></script>
+    <script src="settings.js"></script>
+    <script src="i18n.js"></script>
+    <script src="shared.js"></script>
+    <script src="achievements-data.js"></script>
+    <script src="achievements.js"></script>
+  </body>
+</html>

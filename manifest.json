@@ -5,7 +5,7 @@
   "short_name": "Tabula Rasa",
   "version": "0.2.0",
   "description": "__MSG_appDescription__",
-  "permissions": ["tabs", "tabGroups", "storage", "sessions", "alarms", "contextMenus", "webNavigation", "scripting", "system.memory", "idle"],
+  "permissions": ["tabs", "tabGroups", "storage", "sessions", "alarms", "contextMenus", "webNavigation", "scripting", "system.memory", "idle", "notifications"],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'; img-src 'self' data: https: http:"
   },

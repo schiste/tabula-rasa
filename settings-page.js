@@ -54,6 +54,10 @@ const analyticsResetButton = document.getElementById("analytics-reset");
 const exportButton = document.getElementById("export-data");
 const importInput = document.getElementById("import-data");
 const importButton = document.getElementById("import-data-button");
+const achievementDateStyleSelect = document.getElementById("achievement-date-style");
+const achievementDateFormatSelect = document.getElementById("achievement-date-format");
+const achievementDateClockSelect = document.getElementById("achievement-date-clock");
+const achievementDatePreview = document.getElementById("achievement-date-preview");
 
 let settings = { ...SETTINGS_DEFAULTS };
 
@@ -64,6 +68,79 @@ function tOr(key, fallback) {
 
 function formatTabsWithDetail(count, detail, singularKey, pluralKey) {
   return t(count === 1 ? singularKey : pluralKey, count, detail);
+}
+
+function formatRelativeSampleTime(timestamp) {
+  const now = Date.now();
+  const diffSeconds = Math.round((timestamp - now) / 1000);
+  const absSeconds = Math.abs(diffSeconds);
+  const rtf = typeof Intl !== "undefined" && Intl.RelativeTimeFormat
+    ? new Intl.RelativeTimeFormat(settings.language || undefined, { numeric: "auto" })
+    : null;
+
+  const units = [
+    { unit: "second", limit: 60, div: 1 },
+    { unit: "minute", limit: 3600, div: 60 },
+    { unit: "hour", limit: 86400, div: 3600 },
+    { unit: "day", limit: 604800, div: 86400 },
+    { unit: "week", limit: 2629800, div: 604800 },
+    { unit: "month", limit: 31557600, div: 2629800 },
+    { unit: "year", limit: Infinity, div: 31557600 }
+  ];
+
+  for (const entry of units) {
+    if (absSeconds < entry.limit) {
+      const value = Math.round(diffSeconds / entry.div);
+      if (rtf) return rtf.format(value, entry.unit);
+      const suffix = value < 0 ? "ago" : "from now";
+      return `${Math.abs(value)} ${entry.unit}${Math.abs(value) === 1 ? "" : "s"} ${suffix}`;
+    }
+  }
+  return "";
+}
+
+function formatAbsoluteSampleTime(timestamp, format, clock) {
+  const dt = new Date(timestamp);
+  if (Number.isNaN(dt.getTime())) return "";
+  const resolvedClock = clock || "24h";
+  if (format === "locale") {
+    return dt.toLocaleString(settings.language || undefined, { hour12: resolvedClock === "12h" });
+  }
+  const pad = (value) => String(value).padStart(2, "0");
+  const year = dt.getFullYear();
+  const month = pad(dt.getMonth() + 1);
+  const day = pad(dt.getDate());
+  const minute = pad(dt.getMinutes());
+  let hour = dt.getHours();
+  let time = "";
+
+  if (resolvedClock === "12h") {
+    const period = hour >= 12 ? "PM" : "AM";
+    hour = hour % 12;
+    if (hour === 0) hour = 12;
+    time = `${hour}:${minute} ${period}`;
+  } else {
+    time = `${pad(hour)}:${minute}`;
+  }
+
+  if (format === "dmy") return `${day}/${month}/${year} ${time}`;
+  if (format === "ymd") return `${year}-${month}-${day} ${time}`;
+  return `${month}/${day}/${year} ${time}`;
+}
+
+function updateAchievementDatePreview() {
+  if (!achievementDatePreview) return;
+  const style = settings.achievementsDateStyle || "relative";
+  const format = settings.achievementsDateFormat || "locale";
+  const clock = settings.achievementsDateClock || "24h";
+  const sample = Date.now() - 2 * 60 * 60 * 1000 - 15 * 60 * 1000;
+  const preview = style === "relative"
+    ? formatRelativeSampleTime(sample)
+    : formatAbsoluteSampleTime(sample, format, clock);
+  const label = t("achievement_date_preview", preview);
+  achievementDatePreview.textContent = label === "achievement_date_preview"
+    ? `Preview: ${preview}`
+    : label;
 }
 
 function normalizeLocalizedDefaults() {
@@ -182,6 +259,15 @@ function applySettingsToUI() {
   if (autoSortDomainToggle) autoSortDomainToggle.checked = settings.autoSortByDomainEnabled;
   if (autoGroupEnabledToggle) autoGroupEnabledToggle.checked = settings.autoGroupEnabled;
   if (analyticsEnabledToggle) analyticsEnabledToggle.checked = settings.analyticsEnabled;
+  if (achievementDateStyleSelect) achievementDateStyleSelect.value = settings.achievementsDateStyle || "relative";
+  if (achievementDateFormatSelect) achievementDateFormatSelect.value = settings.achievementsDateFormat || "locale";
+  if (achievementDateClockSelect) achievementDateClockSelect.value = settings.achievementsDateClock || "24h";
+  if (achievementDateFormatSelect) {
+    const isRelative = (settings.achievementsDateStyle || "relative") === "relative";
+    achievementDateFormatSelect.disabled = isRelative;
+    if (achievementDateClockSelect) achievementDateClockSelect.disabled = isRelative;
+  }
+  updateAchievementDatePreview();
 }
 
 function migrateLegacyCleanup() {
@@ -854,6 +940,35 @@ async function init() {
       normalizeLocalizedDefaults();
       applySettingsToUI();
       renderLanguageOptions();
+    });
+  }
+
+  if (achievementDateStyleSelect) {
+    achievementDateStyleSelect.addEventListener("change", () => {
+      updateSetting("achievementsDateStyle", achievementDateStyleSelect.value);
+      settings.achievementsDateStyle = achievementDateStyleSelect.value;
+      if (achievementDateFormatSelect) {
+        const isRelative = achievementDateStyleSelect.value === "relative";
+        achievementDateFormatSelect.disabled = isRelative;
+        if (achievementDateClockSelect) achievementDateClockSelect.disabled = isRelative;
+      }
+      updateAchievementDatePreview();
+    });
+  }
+
+  if (achievementDateFormatSelect) {
+    achievementDateFormatSelect.addEventListener("change", () => {
+      updateSetting("achievementsDateFormat", achievementDateFormatSelect.value);
+      settings.achievementsDateFormat = achievementDateFormatSelect.value;
+      updateAchievementDatePreview();
+    });
+  }
+
+  if (achievementDateClockSelect) {
+    achievementDateClockSelect.addEventListener("change", () => {
+      updateSetting("achievementsDateClock", achievementDateClockSelect.value);
+      settings.achievementsDateClock = achievementDateClockSelect.value;
+      updateAchievementDatePreview();
     });
   }
 

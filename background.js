@@ -1,5 +1,5 @@
 /* Service worker — loads shared utilities then runs automation */
-try { importScripts("shared.js", "settings.js", "i18n.js"); } catch (e) { console.error("importScripts failed", e); }
+try { importScripts("shared.js", "settings.js", "i18n.js", "achievements-data.js"); } catch (e) { console.error("importScripts failed", e); }
 
 const CLOSE_OLD_TABS_ALARM = "tabulaCloseOldTabs";
 const OLD_TABS_ALARM = "tabulaOldTabs";
@@ -18,11 +18,23 @@ const WORKSPACES_KEY = "tabulaWorkspaces";
 const WINDOW_PROFILES_KEY = "tabulaWindowProfiles";
 const HEATMAP_KEY = "tabulaHeatmap";
 const PRELOAD_PATTERNS_KEY = "tabulaPreloadPatterns";
+const ACHIEVEMENTS_KEY = "tabulaAchievements";
+const ACHIEVEMENTS_PENDING_KEY = "tabulaAchievementsPending";
+const SESSIONS_KEY = "tabOrganizerSessions";
 
 let settingsCache = { ...SETTINGS_DEFAULTS };
 const recentlyCreatedTabs = new Map();
 const recentlyHandledTabs = new Map();
 const suppressedTabs = new Map();
+let achievementRefreshTimer = null;
+let achievementDotIcons = null;
+let achievementDotFallback = false;
+
+const ACTION_ICON_PATHS = {
+  16: "icons/icon-16.png",
+  48: "icons/icon-48.png",
+  128: "icons/icon-128.png"
+};
 
 /* ── Settings ── */
 
@@ -151,7 +163,58 @@ async function incrementAnalytics(key, delta = 1) {
 }
 
 function getDateKey(timestamp = Date.now()) {
+  const d = new Date(timestamp);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function getUtcDateKey(timestamp = Date.now()) {
   return new Date(timestamp).toISOString().slice(0, 10);
+}
+
+function getDateKeyFromDate(date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function normalizeHeatmapData(raw) {
+  if (raw && raw.byDate) {
+    return { version: 2, byDate: raw.byDate, updatedAt: raw.updatedAt || Date.now() };
+  }
+  if (raw && typeof raw === "object" && Object.keys(raw).length) {
+    const byDate = { [getDateKey()]: raw };
+    return { version: 2, byDate, migratedAt: Date.now() };
+  }
+  return { version: 2, byDate: {} };
+}
+
+function getDateKeysForRange(days) {
+  const keys = [];
+  const current = new Date();
+  current.setHours(0, 0, 0, 0);
+  for (let i = 0; i < days; i++) {
+    keys.push(getDateKeyFromDate(current));
+    current.setDate(current.getDate() - 1);
+  }
+  return keys;
+}
+
+function aggregateHeatmapByRange(byDate, days) {
+  const result = {};
+  if (!days || !byDate) return result;
+  const keys = getDateKeysForRange(days);
+  for (const dateKey of keys) {
+    const dayMap = byDate[dateKey];
+    if (!dayMap) continue;
+    for (const [key, value] of Object.entries(dayMap)) {
+      result[key] = (result[key] || 0) + (value || 0);
+    }
+  }
+  return result;
 }
 
 async function computeAnalyticsSnapshot() {
@@ -189,8 +252,12 @@ async function computeAnalyticsSnapshot() {
   const oldTabs = tabs.filter((tab) => tab.lastAccessed && tab.lastAccessed < oldCutoff).length;
   const closeOldTabs = tabs.filter((tab) => tab.lastAccessed && tab.lastAccessed < closeCutoff).length;
 
+  const dateLocal = getDateKey(now);
+  const dateUtc = getUtcDateKey(now);
   return {
-    date: getDateKey(now),
+    date: dateLocal,
+    dateLocal,
+    dateUtc,
     timestamp: now,
     totals: {
       totalTabs: tabs.length,
@@ -215,7 +282,8 @@ async function upsertAnalyticsHistory(snapshot) {
   if (!settingsCache.analyticsEnabled) return;
   const data = await chrome.storage.local.get({ [ANALYTICS_HISTORY_KEY]: [] });
   const history = Array.isArray(data[ANALYTICS_HISTORY_KEY]) ? data[ANALYTICS_HISTORY_KEY] : [];
-  const next = history.filter((entry) => entry.date !== snapshot.date);
+  const key = snapshot.dateLocal || snapshot.date;
+  const next = history.filter((entry) => (entry.dateLocal || entry.date) !== key);
   next.push(snapshot);
   next.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
   const trimmed = next.slice(-60);
@@ -227,7 +295,7 @@ async function ensureDailySnapshot() {
   const data = await chrome.storage.local.get({ [ANALYTICS_HISTORY_KEY]: [] });
   const history = Array.isArray(data[ANALYTICS_HISTORY_KEY]) ? data[ANALYTICS_HISTORY_KEY] : [];
   const today = getDateKey();
-  if (history.some((entry) => entry.date === today)) return;
+  if (history.some((entry) => (entry.dateLocal || entry.date) === today)) return;
   const snapshot = await computeAnalyticsSnapshot();
   await upsertAnalyticsHistory(snapshot);
 }
@@ -896,10 +964,14 @@ async function recordHeatmapEvent() {
     const now = new Date();
     const day = now.getDay();
     const hour = now.getHours();
+    const dateKey = getDateKeyFromDate(now);
     const data = await chrome.storage.local.get({ [HEATMAP_KEY]: {} });
-    const heatmap = data[HEATMAP_KEY] || {};
+    const heatmap = normalizeHeatmapData(data[HEATMAP_KEY]);
+    const dayMap = heatmap.byDate[dateKey] || {};
     const key = `${day}:${hour}`;
-    heatmap[key] = (heatmap[key] || 0) + 1;
+    dayMap[key] = (dayMap[key] || 0) + 1;
+    heatmap.byDate[dateKey] = dayMap;
+    heatmap.updatedAt = Date.now();
     await chrome.storage.local.set({ [HEATMAP_KEY]: heatmap });
   } catch (err) {
     log("heatmap:error", err);
@@ -1566,6 +1638,165 @@ function scheduleAnalytics(enabled) {
   chrome.alarms.create(ANALYTICS_ALARM, { periodInMinutes: 1440 });
 }
 
+function scheduleAchievementRefresh() {
+  if (achievementRefreshTimer) return;
+  achievementRefreshTimer = setTimeout(() => {
+    achievementRefreshTimer = null;
+    refreshAchievements();
+  }, 1000);
+}
+
+async function getAchievementContext() {
+  if (!chrome.storage || !chrome.storage.local) {
+    return { now: Date.now() };
+  }
+  const data = await chrome.storage.local.get({
+    [READING_QUEUE_KEY]: [],
+    [SNOOZE_KEY]: [],
+    [ANALYTICS_KEY]: {},
+    [CLOSED_HISTORY_KEY]: [],
+    [SESSIONS_KEY]: []
+  });
+  return {
+    now: Date.now(),
+    readingQueue: Array.isArray(data[READING_QUEUE_KEY]) ? data[READING_QUEUE_KEY] : [],
+    snoozes: Array.isArray(data[SNOOZE_KEY]) ? data[SNOOZE_KEY] : [],
+    analytics: data[ANALYTICS_KEY] || {},
+    closedHistory: Array.isArray(data[CLOSED_HISTORY_KEY]) ? data[CLOSED_HISTORY_KEY] : [],
+    sessions: Array.isArray(data[SESSIONS_KEY]) ? data[SESSIONS_KEY] : []
+  };
+}
+
+async function loadAchievementDotIcons() {
+  if (achievementDotIcons || achievementDotFallback) return achievementDotIcons;
+  try {
+    const dotColor = "#dc2626";
+    const strokeColor = "#ffffff";
+    const icons = {};
+    const sizes = [16, 48, 128];
+    for (const size of sizes) {
+      const url = chrome.runtime.getURL(ACTION_ICON_PATHS[size]);
+      const res = await fetch(url);
+      const blob = await res.blob();
+      const bitmap = await createImageBitmap(blob);
+      const canvas = new OffscreenCanvas(size, size);
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(bitmap, 0, 0, size, size);
+      const radius = Math.max(2, Math.round(size * 0.18));
+      const cx = size - radius - Math.round(size * 0.08);
+      const cy = radius + Math.round(size * 0.08);
+      ctx.beginPath();
+      ctx.fillStyle = dotColor;
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineWidth = Math.max(1, Math.round(size * 0.04));
+      ctx.strokeStyle = strokeColor;
+      ctx.stroke();
+      const imageData = ctx.getImageData(0, 0, size, size);
+      icons[size] = imageData;
+    }
+    achievementDotIcons = icons;
+    return icons;
+  } catch (err) {
+    achievementDotFallback = true;
+    log("achievements:icon-dot-error", err);
+    return null;
+  }
+}
+
+async function setAchievementIndicator(active) {
+  if (!chrome.action || !chrome.action.setIcon) return;
+  if (!active) {
+    chrome.action.setIcon({ path: ACTION_ICON_PATHS });
+    if (chrome.action.setBadgeText) chrome.action.setBadgeText({ text: "" });
+    return;
+  }
+  const icons = await loadAchievementDotIcons();
+  if (icons) {
+    chrome.action.setIcon({ imageData: icons });
+    if (chrome.action.setBadgeText) chrome.action.setBadgeText({ text: "" });
+    return;
+  }
+  if (chrome.action.setBadgeBackgroundColor) {
+    chrome.action.setBadgeBackgroundColor({ color: "#dc2626" });
+  }
+  if (chrome.action.setBadgeText) {
+    chrome.action.setBadgeText({ text: "!" });
+  }
+}
+
+function getAchievementDisplayName(achievement) {
+  if (!achievement) return t("unknown");
+  if (typeof t === "function") {
+    const localized = t(achievement.nameKey);
+    if (localized && localized !== achievement.nameKey) return localized;
+  }
+  return achievement.name || achievement.id;
+}
+
+function getAchievementById(id) {
+  return Array.isArray(ACHIEVEMENTS) ? ACHIEVEMENTS.find((a) => a.id === id) : null;
+}
+
+async function notifyAchievementUnlocked(ids) {
+  if (!ids || !ids.length) return;
+  const names = ids.map((id) => getAchievementDisplayName(getAchievementById(id))).filter(Boolean);
+  chrome.runtime.sendMessage({ type: "achievement:unlocked", achievements: names });
+  if (!chrome.notifications) return;
+  const title = names.length === 1 ? t("achievement_unlocked_title") : t("achievement_unlocked_title_plural", names.length);
+  const message = names.length === 1
+    ? t("achievement_unlocked_message_single", names[0])
+    : t("achievement_unlocked_message_multi", names.length);
+  const safeTitle = title === "achievement_unlocked_title" || title === "achievement_unlocked_title_plural"
+    ? (names.length === 1 ? "Achievement unlocked" : `${names.length} achievements unlocked`)
+    : title;
+  const safeMessage = message === "achievement_unlocked_message_single" || message === "achievement_unlocked_message_multi"
+    ? (names.length === 1 ? `Achievement unlocked: ${names[0]}` : `${names.length} achievements unlocked`)
+    : message;
+  chrome.notifications.create({
+    type: "basic",
+    iconUrl: chrome.runtime.getURL("icons/icon-128.png"),
+    title: safeTitle,
+    message: safeMessage
+  });
+}
+
+async function refreshAchievements() {
+  if (!Array.isArray(ACHIEVEMENTS)) return;
+  try {
+    const tabs = await tabsQuery({});
+    const context = await getAchievementContext();
+    const stats = computeAchievementStats(tabs, context);
+    const stored = await getLocal(ACHIEVEMENTS_KEY, { unlocked: {}, updatedAt: 0 });
+    const nextState = updateAchievementState(stats, stored);
+    const previousUnlocked = stored.unlocked || {};
+    const nextUnlocked = nextState.unlocked || {};
+    const isFirstRun = !stored.updatedAt;
+    const newlyUnlocked = Object.keys(nextUnlocked).filter((id) => !previousUnlocked[id]);
+
+    await setLocal(ACHIEVEMENTS_KEY, nextState);
+
+    if (!newlyUnlocked.length) {
+      const pending = await getLocal(ACHIEVEMENTS_PENDING_KEY, []);
+      await setAchievementIndicator(Array.isArray(pending) && pending.length > 0);
+      return;
+    }
+
+    const pending = await getLocal(ACHIEVEMENTS_PENDING_KEY, []);
+    const pendingSet = new Set(Array.isArray(pending) ? pending : []);
+    for (const id of newlyUnlocked) pendingSet.add(id);
+    const nextPending = Array.from(pendingSet);
+    await setLocal(ACHIEVEMENTS_PENDING_KEY, nextPending);
+    await setAchievementIndicator(nextPending.length > 0);
+
+    if (!isFirstRun) {
+      await notifyAchievementUnlocked(newlyUnlocked);
+    }
+  } catch (err) {
+    log("achievements:refresh-error", err);
+  }
+}
+
 async function refreshSchedules() {
   const closeSettings = getCloseOldTabsSettings();
   scheduleCloseOldTabs(closeSettings.enabled);
@@ -1582,6 +1813,7 @@ chrome.runtime.onInstalled.addListener(async () => {
   await refreshSchedules();
   await ensureDailySnapshot();
   setupContextMenus();
+  scheduleAchievementRefresh();
 });
 
 function setupContextMenus() {
@@ -1606,6 +1838,7 @@ chrome.runtime.onStartup.addListener(async () => {
   await refreshSettingsCache();
   await refreshSchedules();
   await ensureDailySnapshot();
+  scheduleAchievementRefresh();
 });
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
@@ -1655,11 +1888,13 @@ chrome.tabs.onCreated.addListener((tab) => {
   recordVisitPattern(tab.url || tab.pendingUrl || "");
   logActivity("tab:created", { tabId: tab.id, url: tab.url || tab.pendingUrl });
   scheduleSortByDomain();
+  scheduleAchievementRefresh();
 });
 
 chrome.tabs.onRemoved.addListener((tabId, removeInfo) => {
   recordClosedTab(tabId, removeInfo);
   logActivity("tab:closed", { tabId, windowId: removeInfo.windowId });
+  scheduleAchievementRefresh();
 });
 
 /* ── Feature 1: Keyboard Shortcuts ── */
@@ -1759,6 +1994,9 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (tabUpdateTimer) clearTimeout(tabUpdateTimer);
     tabUpdateTimer = setTimeout(processPendingTabUpdates, 200);
   }
+  if (changeInfo.url || changeInfo.title || changeInfo.pinned || changeInfo.groupId != null) {
+    scheduleAchievementRefresh();
+  }
 });
 
 chrome.tabs.onActivated.addListener(() => {
@@ -1766,6 +2004,10 @@ chrome.tabs.onActivated.addListener(() => {
     setTimeout(() => injectSpeculationRules(), 5000);
   }
 });
+
+if (chrome.tabGroups && chrome.tabGroups.onUpdated) {
+  chrome.tabGroups.onUpdated.addListener(() => scheduleAchievementRefresh());
+}
 
 /* ── Message handler ── */
 
@@ -1837,6 +2079,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     incrementAnalytics(message.key, message.delta || 1);
     sendResponse({ ok: true });
     return;
+  }
+
+  if (message.type === "achievements:clearPending") {
+    setLocal(ACHIEVEMENTS_PENDING_KEY, []).then(() => {
+      setAchievementIndicator(false);
+      sendResponse({ ok: true });
+    });
+    return true;
   }
 
   if (message.type === "analytics:snapshot") {
@@ -2054,7 +2304,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   /* ── Heatmap messages ── */
   if (message.type === "heatmap:get") {
     chrome.storage.local.get({ [HEATMAP_KEY]: {} }, (data) => {
-      sendResponse({ ok: true, heatmap: data[HEATMAP_KEY] || {} });
+      const normalized = normalizeHeatmapData(data[HEATMAP_KEY]);
+      const rangeDays = Number(message.rangeDays) || 0;
+      const heatmap = rangeDays
+        ? aggregateHeatmapByRange(normalized.byDate, rangeDays)
+        : aggregateHeatmapByRange(normalized.byDate, 90);
+      sendResponse({ ok: true, heatmap });
     });
     return true;
   }

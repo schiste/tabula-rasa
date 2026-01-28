@@ -29,6 +29,14 @@ Generated from `feature-registry.js`.
   - Settings: autoGroupEnabled, autoGroupRules
   - UI: settings.html
   - Tags: automation, groups
+- **Domain Budget** (domain-budget) — Set a max number of tabs per domain. Oldest tabs auto-close when exceeded.
+  - Status: stable
+  - UI: settings.html
+  - Tags: budget, domain, limit
+- **Regex Auto-Group** (regex-auto-group) — Use regex patterns in auto-group rules for flexible URL matching.
+  - Status: stable
+  - UI: settings.html
+  - Tags: regex, groups, rules
 
 ## Cleanup
 
@@ -56,6 +64,61 @@ Generated from `feature-registry.js`.
   - Settings: analyticsEnabled
   - UI: analytics.html, settings.html
   - Tags: analytics, local
+- **Achievements** (achievements) — Unlock milestones based on your browsing stats and tab habits.
+  - Status: stable
+  - UI: achievements.html
+  - Tags: achievements, milestones, local
+- **Activity Log** (activity-log) — Timestamped log of tab events: open, close, group, snooze, discard.
+  - Status: stable
+  - UI: activity.html
+  - Tags: activity, log, events
+- **Tab Heatmap** (heatmap) — Visual 7×24 heatmap of tab activity by day and hour.
+  - Status: stable
+  - UI: analytics.html
+  - Tags: heatmap, analytics, visual
+- **Smart Suggestions** (smart-suggestions) — Actionable suggestions to close stale tabs, group similar domains, etc.
+  - Status: stable
+  - UI: dashboard.html
+  - Tags: suggestions, smart, cleanup
+- **Dependency Graph** (dependency-graph) — Track parent→child navigation chains between tabs.
+  - Status: experimental
+  - Tags: dependency, graph, navigation
+- **Predictive Preload** (predictive-preload) — Pre-render frequently visited pages using Speculation Rules API.
+  - Status: experimental
+  - Settings: preloadMinConfidence, preloadMaxUrls
+  - UI: popup.html, settings.html
+  - Tags: predictive, preload, patterns, performance
+- **AI Tab Clustering** (ai-clustering) — Use on-device AI to cluster tabs by topic (requires Chrome AI APIs).
+  - Status: experimental
+  - UI: dashboard.html
+  - Tags: ai, clustering, topics
+- **Tab Summaries** (tab-summaries) — Generate content summaries for each tab using the Summarizer API.
+  - Status: experimental
+  - UI: dashboard.html
+  - Tags: ai, summary
+- **Language Detection** (language-detection) — Detect tab language and filter tabs by language.
+  - Status: experimental
+  - UI: dashboard.html
+  - Tags: ai, language
+- **AI Group Naming** (ai-naming) — Auto-generate group names using on-device AI.
+  - Status: experimental
+  - UI: dashboard.html
+  - Tags: ai, naming, groups
+- **AI Semantic Search** (ai-search) — Search tabs by meaning using on-device AI.
+  - Status: experimental
+  - UI: dashboard.html
+  - Tags: ai, semantic, search
+
+## Memory
+
+- **Discard Manager** (discard-manager) — Bulk discard or undiscard tabs to free memory.
+  - Status: stable
+  - UI: dashboard.html
+  - Tags: discard, memory, performance
+- **Smart Hibernate** (smart-hibernate) — Auto-discard inactive tabs when memory pressure exceeds a threshold.
+  - Status: experimental
+  - UI: settings.html
+  - Tags: hibernate, memory, performance
 
 ## Navigation
 
@@ -77,6 +140,19 @@ Generated from `feature-registry.js`.
   - Settings: viewMode, collapseSubdomains, sortMode
   - UI: dashboard.html
   - Tags: domains, sorting
+- **Manual Tab Grouping** (manual-grouping) — Add a tab to an existing group or create a new group from the dashboard.
+  - Status: stable
+  - UI: dashboard.html
+  - Tags: groups, manual, dashboard
+
+## Power User
+
+- **Keyboard Shortcuts** (keyboard-shortcuts) — Cmd/Ctrl shortcuts for close-duplicates, snooze, dashboard, reading queue.
+  - Status: stable
+  - Tags: shortcuts, keyboard
+- **Omnibox Tab Search** (omnibox-search) — Type 'tr' in the address bar then search open tabs by title or URL.
+  - Status: stable
+  - Tags: omnibox, search
 
 ## Privacy
 
@@ -84,6 +160,23 @@ Generated from `feature-registry.js`.
   - Status: stable
   - UI: settings.html
   - Tags: export, import
+
+## Productivity
+
+- **Reading Queue** (reading-queue) — Right-click any tab to add it to a local reading queue for later.
+  - Status: stable
+  - UI: popup.html
+  - Tags: reading, queue, later
+- **Split View** (split-view) — Track and remember split view tab pairs in Chrome.
+  - Status: experimental
+  - UI: dashboard.html
+  - Tags: split_view, window
+
+## Protection
+
+- **Pinned Tab Guardian** (pinned-guardian) — Detect accidental unpins and automatically re-pin the tab.
+  - Status: stable
+  - Tags: pinned, guardian, protect
 
 ## Sessions
 
@@ -96,4 +189,14 @@ Generated from `feature-registry.js`.
   - Settings: snoozeDefaultHours
   - UI: settings.html
   - Tags: snooze, restore
+- **Closed Tab History** (closed-history) — Track recently closed tabs and quickly restore them.
+  - Status: stable
+  - Tags: closed, history, restore
+- **Workspace Profiles** (workspaces) — Save and restore named sets of tabs as workspace profiles.
+  - Status: stable
+  - UI: dashboard.html
+  - Tags: workspace, profile, save
+- **Window Profiles** (window-profiles) — Save and restore window positions and sizes.
+  - Status: experimental
+  - Tags: window, profile, layout
 

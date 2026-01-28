@@ -2,6 +2,21 @@
 
 Generated from `feature-registry.js`.
 
+## Appearance
+
+- **Achievement date display** (`achievementsDateStyle`)
+  - Type: enum
+  - Default: "relative"
+  - Show achievement unlock time as relative or absolute.
+- **Achievement date format** (`achievementsDateFormat`)
+  - Type: enum
+  - Default: "locale"
+  - Date format used for absolute achievement timestamps.
+- **Achievement time format** (`achievementsDateClock`)
+  - Type: enum
+  - Default: "24h"
+  - Choose 12-hour or 24-hour clock for achievement timestamps.
+
 ## Automation
 
 - **Focus existing tab** (`focusExistingEnabled`)
@@ -97,7 +112,7 @@ Generated from `feature-registry.js`.
   - Sort by last access or alphabetically.
 - **Collapse subdomains** (`collapseSubdomains`)
   - Type: boolean
-  - Default: true
+  - Default: false
   - Group mail.example.com and docs.example.com into example.com.
 - **Min tabs** (`minTabs`)
   - Type: number

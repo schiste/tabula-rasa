@@ -1,6 +1,27 @@
 const FALLBACK_GLOBE_URL = chrome.runtime.getURL("icons/globe.svg");
 const EXTENSION_ORIGIN = chrome.runtime.getURL("");
 
+const ICONS = {
+  focus: `
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"></circle>
+      <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"></circle>
+      <path d="M12 2v3M12 19v3M2 12h3M19 12h3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+    </svg>
+  `,
+  close: `
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M18 6L6 18M6 6l12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+    </svg>
+  `,
+  group: `
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M3 6h6l2 2h10v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"></path>
+      <path d="M12 11v4M10 13h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+    </svg>
+  `
+};
+
 let currentGroups = [];
 let currentDomains = [];
 let currentTabs = [];
@@ -13,6 +34,8 @@ let selectedTabIds = new Set();
 let lastClickedTabId = null;
 let refreshTimer = null;
 let settings = { ...SETTINGS_DEFAULTS };
+let openGroupMenu = null;
+let openGroupMenuAnchor = null;
 
 const bucketList = document.getElementById("bucket-list");
 const scopeSelect = document.getElementById("scope-select");
@@ -40,6 +63,11 @@ const dupList = null;
 const undoToast = document.getElementById("undo-toast");
 const undoText = document.getElementById("undo-text");
 const undoButton = document.getElementById("undo-button");
+const achievementToast = document.getElementById("achievement-toast");
+const achievementText = document.getElementById("achievement-text");
+const achievementViewBtn = document.getElementById("achievement-view");
+
+let achievementToastTimer = null;
 
 const STORAGE_KEYS = { sessions: "tabOrganizerSessions" };
 
@@ -176,6 +204,323 @@ function updateGroupSummary() {
   const selected = selectedGroupIds.size;
   groupSummary.textContent =
     selected === total ? t("groups_all") : t("groups_count", selected, total);
+}
+
+function getGroupDisplayName(group) {
+  return group && group.title ? group.title : t("untitled_group");
+}
+
+function getSortedGroups() {
+  return allGroups
+    .slice()
+    .sort((a, b) => getGroupDisplayName(a).localeCompare(getGroupDisplayName(b)));
+}
+
+function closeGroupMenu() {
+  if (!openGroupMenu) return false;
+  openGroupMenu.remove();
+  openGroupMenu = null;
+  openGroupMenuAnchor = null;
+  return true;
+}
+
+function applyIconButton(button, { icon, label, tooltip, ui }) {
+  if (!button) return;
+  button.classList.add("icon-btn");
+  button.innerHTML = ICONS[icon] || "";
+  if (label) button.setAttribute("aria-label", label);
+  const tip = tooltip || label;
+  if (tip) button.setAttribute("data-tooltip", tip);
+  if (ui) button.dataset.ui = ui;
+}
+
+function ungroupTabIds(tabIds) {
+  return new Promise((resolve) => {
+    if (!tabIds || !tabIds.length) {
+      resolve();
+      return;
+    }
+    chrome.tabs.ungroup(tabIds, () => resolve());
+  });
+}
+
+function normalizeTargetTabs(target) {
+  if (Array.isArray(target)) return target.filter(Boolean);
+  if (target) return [target];
+  return [];
+}
+
+function getTabIdsFromTabs(tabs) {
+  return tabs.map((tab) => tab && tab.id).filter(Boolean);
+}
+
+function getUniformGroupId(tabs) {
+  if (!tabs.length) return null;
+  const ids = new Set(
+    tabs.map((tab) => (typeof tab.groupId === "number" ? tab.groupId : -1))
+  );
+  if (ids.size !== 1) return null;
+  const only = Array.from(ids)[0];
+  return only >= 0 ? only : null;
+}
+
+function getTargetWindowIdForGroup(groupId, tabs) {
+  const group = groupsById.get(groupId) || allGroups.find((g) => g.id === groupId);
+  if (group && typeof group.windowId === "number") return group.windowId;
+  const first = tabs.find((tab) => typeof tab.windowId === "number");
+  return first ? first.windowId : null;
+}
+
+function moveTabsToWindow(tabIds, windowId) {
+  return new Promise((resolve) => {
+    if (!tabIds.length || typeof windowId !== "number") {
+      resolve();
+      return;
+    }
+    chrome.tabs.move(tabIds, { windowId, index: -1 }, () => resolve());
+  });
+}
+
+async function addTabsToGroup(target, groupId) {
+  const tabs = normalizeTargetTabs(target);
+  const tabIds = getTabIdsFromTabs(tabs);
+  if (!tabIds.length || !Number.isFinite(groupId)) return;
+  try {
+    const targetWindowId = getTargetWindowIdForGroup(groupId, tabs);
+    if (typeof targetWindowId === "number") {
+      const toMove = tabs
+        .filter((tab) => typeof tab.windowId === "number" && tab.windowId !== targetWindowId)
+        .map((tab) => tab.id)
+        .filter(Boolean);
+      if (toMove.length) await moveTabsToWindow(toMove, targetWindowId);
+    }
+    await groupTabIds({ groupId, tabIds });
+    loadData();
+  } catch (err) {
+    log("tab:group-add-error", err);
+  }
+}
+
+async function createGroupForTabs(target, title) {
+  const tabs = normalizeTargetTabs(target);
+  const tabIds = getTabIdsFromTabs(tabs);
+  if (!tabIds.length) return;
+  try {
+    const targetWindowId = tabs.find((tab) => typeof tab.windowId === "number")?.windowId;
+    if (typeof targetWindowId === "number") {
+      const toMove = tabs
+        .filter((tab) => typeof tab.windowId === "number" && tab.windowId !== targetWindowId)
+        .map((tab) => tab.id)
+        .filter(Boolean);
+      if (toMove.length) await moveTabsToWindow(toMove, targetWindowId);
+    }
+    const groupId = await groupTabIds({ tabIds });
+    await updateGroup(groupId, { title: title || t("default_group_title") });
+    loadData();
+  } catch (err) {
+    log("tab:group-create-error", err);
+  }
+}
+
+async function removeTabsFromGroup(target) {
+  const tabs = normalizeTargetTabs(target);
+  const tabIds = tabs
+    .filter((tab) => typeof tab.groupId === "number" && tab.groupId >= 0)
+    .map((tab) => tab.id)
+    .filter(Boolean);
+  if (!tabIds.length) return;
+  try {
+    await ungroupTabIds(tabIds);
+    loadData();
+  } catch (err) {
+    log("tab:group-remove-error", err);
+  }
+}
+
+function buildGroupMenu(target) {
+  const menu = document.createElement("div");
+  menu.className = "tab-group-menu";
+  menu.dataset.ui = "tab-group-menu";
+  menu.addEventListener("click", (event) => event.stopPropagation());
+  menu.addEventListener("mousedown", (event) => event.stopPropagation());
+
+  const existingSection = document.createElement("div");
+  existingSection.className = "tab-group-section";
+
+  const existingLabel = document.createElement("div");
+  existingLabel.className = "tab-group-label";
+  existingLabel.textContent = t("label_existing_group");
+
+  const existingRow = document.createElement("div");
+  existingRow.className = "tab-group-row";
+
+  const select = document.createElement("select");
+  select.className = "tab-group-select";
+  select.dataset.ui = "tab-group-select";
+  select.setAttribute("aria-label", t("label_existing_group"));
+
+  const groups = getSortedGroups();
+  const targetTabs = normalizeTargetTabs(target);
+  const groupedTabs = targetTabs.filter(
+    (tab) => typeof tab.groupId === "number" && tab.groupId >= 0
+  );
+  const uniformGroupId = getUniformGroupId(targetTabs);
+  if (!groups.length) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = t("opt_no_groups");
+    option.disabled = true;
+    option.selected = true;
+    select.appendChild(option);
+    select.disabled = true;
+  } else {
+    for (const group of groups) {
+      const option = document.createElement("option");
+      option.value = String(group.id);
+      option.textContent = getGroupDisplayName(group);
+      if (uniformGroupId === group.id) {
+        option.selected = true;
+      }
+      select.appendChild(option);
+    }
+  }
+
+  const addBtn = document.createElement("button");
+  addBtn.className = "tab-group-action";
+  addBtn.textContent = t("btn_add_group");
+  addBtn.dataset.ui = "tab-group-apply";
+  addBtn.disabled = groups.length === 0;
+  addBtn.addEventListener("click", async (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const groupId = Number(select.value);
+    if (!Number.isFinite(groupId)) return;
+    closeGroupMenu();
+    await addTabsToGroup(targetTabs, groupId);
+  });
+
+  existingRow.appendChild(select);
+  existingRow.appendChild(addBtn);
+  existingSection.appendChild(existingLabel);
+  existingSection.appendChild(existingRow);
+
+  const divider = document.createElement("div");
+  divider.className = "tab-group-divider";
+
+  const newSection = document.createElement("div");
+  newSection.className = "tab-group-section";
+
+  const newLabel = document.createElement("div");
+  newLabel.className = "tab-group-label";
+  newLabel.textContent = t("label_new_group");
+
+  const newRow = document.createElement("div");
+  newRow.className = "tab-group-row";
+
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "tab-group-input";
+  input.placeholder = t("placeholder_new_group");
+  input.setAttribute("aria-label", t("label_new_group"));
+
+  const createBtn = document.createElement("button");
+  createBtn.className = "tab-group-action";
+  createBtn.textContent = t("btn_create_group");
+  createBtn.dataset.ui = "tab-group-create";
+  createBtn.addEventListener("click", async (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const title = input.value.trim();
+    if (!title) {
+      input.focus();
+      return;
+    }
+    closeGroupMenu();
+    await createGroupForTabs(targetTabs, title);
+  });
+
+  input.addEventListener("keydown", async (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    event.stopPropagation();
+    const title = input.value.trim();
+    if (!title) return;
+    closeGroupMenu();
+    await createGroupForTabs(targetTabs, title);
+  });
+
+  newRow.appendChild(input);
+  newRow.appendChild(createBtn);
+  newSection.appendChild(newLabel);
+  newSection.appendChild(newRow);
+
+  const removeDivider = document.createElement("div");
+  removeDivider.className = "tab-group-divider";
+
+  const removeSection = document.createElement("div");
+  removeSection.className = "tab-group-section";
+
+  const removeLabel = document.createElement("div");
+  removeLabel.className = "tab-group-label";
+  removeLabel.textContent = t("label_remove_from_group");
+
+  const removeRow = document.createElement("div");
+  removeRow.className = "tab-group-row";
+
+  const removeBtn = document.createElement("button");
+  removeBtn.className = "tab-group-action";
+  removeBtn.textContent = t("btn_remove");
+  removeBtn.dataset.ui = "tab-group-remove";
+  removeBtn.disabled = groupedTabs.length === 0;
+  removeBtn.addEventListener("click", async (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    closeGroupMenu();
+    await removeTabsFromGroup(groupedTabs);
+  });
+
+  removeRow.appendChild(removeBtn);
+  removeSection.appendChild(removeLabel);
+  removeSection.appendChild(removeRow);
+
+  menu.appendChild(existingSection);
+  menu.appendChild(divider);
+  menu.appendChild(newSection);
+  menu.appendChild(removeDivider);
+  menu.appendChild(removeSection);
+
+  return menu;
+}
+
+function toggleGroupMenu(target, anchor) {
+  if (!anchor) return;
+  if (openGroupMenu && openGroupMenuAnchor === anchor) {
+    closeGroupMenu();
+    return;
+  }
+  closeGroupMenu();
+  const menu = buildGroupMenu(target);
+  const container = anchor.closest(".tab-actions, .bucket-actions") || anchor.parentElement;
+  if (!container) return;
+  openGroupMenu = menu;
+  openGroupMenuAnchor = anchor;
+  container.appendChild(menu);
+}
+
+function setupGroupButton(button, target, ui = "tab-group-add") {
+  if (!button) return;
+  button.classList.add("tab-group-add");
+  applyIconButton(button, {
+    icon: "group",
+    label: t("btn_add_to_group"),
+    tooltip: t("tooltip_add_to_group"),
+    ui
+  });
+  button.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    toggleGroupMenu(target, button);
+  });
 }
 
 function renderGroupFilter() {
@@ -392,6 +737,7 @@ function renderActiveFilters() {
     const dismiss = document.createElement("button");
     dismiss.className = "filter-chip-dismiss";
     dismiss.textContent = "\u00d7";
+    dismiss.setAttribute("aria-label", t("aria_remove_filter", item.text));
     dismiss.addEventListener("click", (e) => {
       e.stopPropagation();
       const needsReload = item.clear();
@@ -436,6 +782,8 @@ function renderTabList(tabs, sortMode, useSortMode) {
     const metaEl = row.querySelector(".tab-meta");
     const focusBtn = row.querySelector(".tab-focus");
     const closeBtn = row.querySelector(".tab-close");
+    const actions = row.querySelector(".tab-actions");
+    const groupBtn = document.createElement("button");
 
     row.addEventListener("click", (e) => {
       if (e.target.closest("button, a")) return;
@@ -477,8 +825,27 @@ function renderTabList(tabs, sortMode, useSortMode) {
       titleEl.appendChild(pin);
     }
 
+    applyIconButton(focusBtn, {
+      icon: "focus",
+      label: t("btn_focus"),
+      tooltip: t("tooltip_focus_tab"),
+      ui: "tab-focus"
+    });
+    applyIconButton(closeBtn, {
+      icon: "close",
+      label: t("btn_close"),
+      tooltip: t("tooltip_close_tab"),
+      ui: "tab-close"
+    });
+
     focusBtn.addEventListener("click", () => focusTab(tab));
     closeBtn.addEventListener("click", () => closeTab(tab));
+    setupGroupButton(groupBtn, tab, "tab-group-add");
+    if (actions && closeBtn) {
+      actions.insertBefore(groupBtn, closeBtn);
+    } else if (actions) {
+      actions.appendChild(groupBtn);
+    }
 
     tabList.appendChild(row);
   }
@@ -550,17 +917,28 @@ function renderSingleTabDomain(domainBucket, tab) {
   actions.className = "bucket-actions";
 
   const focusBtn = document.createElement("button");
-  focusBtn.textContent = t("btn_focus");
-  focusBtn.setAttribute("data-tooltip", t("tooltip_focus_tab"));
+  applyIconButton(focusBtn, {
+    icon: "focus",
+    label: t("btn_focus"),
+    tooltip: t("tooltip_focus_tab"),
+    ui: "tab-focus"
+  });
   focusBtn.addEventListener("click", () => focusTab(tab));
 
   const closeBtn = document.createElement("button");
-  closeBtn.textContent = t("btn_close");
   closeBtn.className = "btn-danger";
-  closeBtn.setAttribute("data-tooltip", t("tooltip_close_tab"));
+  applyIconButton(closeBtn, {
+    icon: "close",
+    label: t("btn_close"),
+    tooltip: t("tooltip_close_tab"),
+    ui: "tab-close"
+  });
   closeBtn.addEventListener("click", () => closeTab(tab));
 
   actions.appendChild(focusBtn);
+  const groupBtn = document.createElement("button");
+  setupGroupButton(groupBtn, tab, "tab-group-add");
+  actions.appendChild(groupBtn);
   actions.appendChild(closeBtn);
 
   row.appendChild(header);
@@ -643,10 +1021,17 @@ function renderDomainSection(domainBucket, tabsFiltered, sortMode) {
   const domainActions = document.createElement("div");
   domainActions.className = "bucket-actions";
 
+  const groupBtn = document.createElement("button");
+  setupGroupButton(groupBtn, tabsFiltered, "domain-group-add");
+
   const closeDomain = document.createElement("button");
-  closeDomain.textContent = t("btn_close_domain");
   closeDomain.className = "btn-danger";
-  closeDomain.setAttribute("data-tooltip", t("tooltip_close_domain"));
+  applyIconButton(closeDomain, {
+    icon: "close",
+    label: t("btn_close_domain"),
+    tooltip: t("tooltip_close_domain"),
+    ui: "domain-close"
+  });
   let confirmPending = false;
   let confirmTimer = null;
   closeDomain.addEventListener("click", (event) => {
@@ -658,15 +1043,18 @@ function renderDomainSection(domainBucket, tabsFiltered, sortMode) {
       return;
     }
     confirmPending = true;
-    closeDomain.textContent = t("btn_close_domain_confirm");
+    closeDomain.setAttribute("data-tooltip", t("btn_close_domain_confirm"));
+    closeDomain.setAttribute("aria-label", t("btn_close_domain_confirm"));
     closeDomain.classList.add("btn-confirm");
     confirmTimer = setTimeout(() => {
       confirmPending = false;
-      closeDomain.textContent = t("btn_close_domain");
+      closeDomain.setAttribute("data-tooltip", t("tooltip_close_domain"));
+      closeDomain.setAttribute("aria-label", t("btn_close_domain"));
       closeDomain.classList.remove("btn-confirm");
     }, 3000);
   });
 
+  domainActions.appendChild(groupBtn);
   domainActions.appendChild(closeDomain);
 
   const domainTabIds = tabsFiltered.map((tab) => tab.id);
@@ -743,9 +1131,13 @@ function renderGroupSection(group, domainsFiltered, sortMode) {
   actions.className = "group-actions";
 
   const closeGroup = document.createElement("button");
-  closeGroup.textContent = t("btn_close_group");
   closeGroup.className = "btn-danger";
-  closeGroup.setAttribute("data-tooltip", t("tooltip_close_group"));
+  applyIconButton(closeGroup, {
+    icon: "close",
+    label: t("btn_close_group"),
+    tooltip: t("tooltip_close_group"),
+    ui: "group-close"
+  });
   closeGroup.addEventListener("click", (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -836,9 +1228,13 @@ function renderGroupOnlySection(group, tabsFiltered, sortMode) {
   actions.className = "group-actions";
 
   const closeGroup = document.createElement("button");
-  closeGroup.textContent = t("btn_close_group");
   closeGroup.className = "btn-danger";
-  closeGroup.setAttribute("data-tooltip", t("tooltip_close_group"));
+  applyIconButton(closeGroup, {
+    icon: "close",
+    label: t("btn_close_group"),
+    tooltip: t("tooltip_close_group"),
+    ui: "group-close"
+  });
   closeGroup.addEventListener("click", (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -1176,7 +1572,25 @@ function showUndoToast(message) {
   }, 8000);
 }
 
+function showAchievementToast(names) {
+  if (!achievementToast || !achievementText) return;
+  const list = Array.isArray(names) ? names.filter(Boolean) : [];
+  if (!list.length) return;
+  if (list.length === 1) {
+    achievementText.textContent = t("achievement_unlocked_message_single", list[0]);
+  } else {
+    achievementText.textContent = t("achievement_unlocked_message_multi", list.length);
+  }
+  achievementToast.hidden = false;
+  if (achievementToastTimer) clearTimeout(achievementToastTimer);
+  achievementToastTimer = setTimeout(() => {
+    achievementToast.hidden = true;
+    achievementToastTimer = null;
+  }, 8000);
+}
+
 function render() {
+  closeGroupMenu();
   clearElement(bucketList);
 
   const searchTerm = searchInput ? searchInput.value.trim().toLowerCase() : settings.search.toLowerCase();
@@ -1465,6 +1879,11 @@ if (dupCloseOldestButton) dupCloseOldestButton.addEventListener("click", () => c
 if (saveSessionButton) saveSessionButton.addEventListener("click", () => saveSession());
 if (sessionNameInput) sessionNameInput.addEventListener("keydown", (e) => { if (e.key === "Enter") saveSession(); });
 if (undoButton) undoButton.addEventListener("click", () => { chrome.sessions.restore(); undoToast.hidden = true; });
+if (achievementViewBtn) achievementViewBtn.addEventListener("click", () => {
+  chrome.runtime.sendMessage({ type: "achievements:clearPending" });
+  if (achievementToast) achievementToast.hidden = true;
+  window.location.href = "achievements.html";
+});
 if (refreshButton) refreshButton.addEventListener("click", () => loadData());
 
 /* Bulk bar buttons */
@@ -1496,10 +1915,29 @@ if (expandAllBtn) expandAllBtn.addEventListener("click", () => {
 
 /* Keyboard shortcuts */
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && openGroupMenu) {
+    e.preventDefault();
+    closeGroupMenu();
+    return;
+  }
   if (e.target.matches("input, select, textarea")) return;
   if ((e.ctrlKey || e.metaKey) && e.key === "a") { e.preventDefault(); selectAllVisible(); }
   else if (e.key === "Delete" || e.key === "Backspace") { if (selectedTabIds.size) { e.preventDefault(); bulkClose(); } }
   else if (e.key === "Escape") { deselectAll(); }
+});
+
+document.addEventListener("click", (event) => {
+  if (!openGroupMenu) return;
+  if (openGroupMenu.contains(event.target)) return;
+  if (openGroupMenuAnchor && openGroupMenuAnchor.contains(event.target)) return;
+  closeGroupMenu();
+});
+
+chrome.runtime.onMessage.addListener((message) => {
+  if (!message) return;
+  if (message.type === "achievement:unlocked") {
+    showAchievementToast(message.achievements);
+  }
 });
 
 /* ── Split View Banner ── */

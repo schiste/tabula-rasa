@@ -18,6 +18,7 @@
         <span class="header-link current" aria-current="page" data-i18n="nav_settings">Settings</span>
         <a class="header-link" href="features.html" data-i18n="nav_features">Features</a>
         <a class="header-link" href="analytics.html" data-i18n="nav_analytics">Analytics</a>
+        <a class="header-link" href="achievements.html" data-i18n="nav_achievements">Achievements</a>
         <a class="header-link" href="reading-queue.html" data-i18n="nav_reading_queue">Reading Queue</a>
         <a class="header-link" href="activity.html" data-i18n="nav_activity">Activity</a>
       </div>
@@ -43,6 +44,34 @@
               </select>
               <span class="field-note" data-i18n="language_machine_generated">Machine-generated translations</span>
             </label>
+          </div>
+          <div class="panel-row">
+            <label class="field">
+              <span data-i18n="label_achievement_date_display">Achievement date display</span>
+              <select id="achievement-date-style">
+                <option value="relative" data-i18n="opt_date_relative">Relative (e.g., 2 hours ago)</option>
+                <option value="absolute" data-i18n="opt_date_absolute">Absolute</option>
+              </select>
+            </label>
+            <label class="field">
+              <span data-i18n="label_achievement_date_format">Achievement date format</span>
+              <select id="achievement-date-format">
+                <option value="locale" data-i18n="opt_date_locale">Locale (auto)</option>
+                <option value="mdy" data-i18n="opt_date_mdy">MM/DD/YYYY</option>
+                <option value="dmy" data-i18n="opt_date_dmy">DD/MM/YYYY</option>
+                <option value="ymd" data-i18n="opt_date_ymd">YYYY-MM-DD</option>
+              </select>
+            </label>
+            <label class="field">
+              <span data-i18n="label_achievement_date_clock">Time format</span>
+              <select id="achievement-date-clock">
+                <option value="24h" data-i18n="opt_clock_24h">24-hour</option>
+                <option value="12h" data-i18n="opt_clock_12h">12-hour (AM/PM)</option>
+              </select>
+            </label>
+          </div>
+          <div class="panel-row">
+            <span class="field-note" id="achievement-date-preview"></span>
           </div>
           <div class="panel-row">
             <label class="field toggle">
@@ -222,6 +251,7 @@
         <div class="panel-body">
           <h3 class="panel-section-title" data-i18n="settings_sub_sessions">Sessions</h3>
           <div class="panel-row">
+            <label class="sr-only" for="session-name" data-i18n="label_session_name">Session name</label>
             <input id="session-name" type="text" data-i18n-placeholder="placeholder_session_name" placeholder="Session name" data-ui="session-name" />
             <button id="save-session" data-ui="save-session" data-i18n-tooltip="tooltip_save_session" data-tooltip="Save all open tabs as a named session" data-tooltip-pos="bottom" data-i18n="btn_save_session">Save session</button>
           </div>
@@ -230,6 +260,7 @@
           <hr class="panel-divider" />
           <h3 class="panel-section-title" data-i18n="settings_sub_workspaces">Workspaces</h3>
           <div class="panel-row" data-ui="workspaces-panel">
+            <label class="sr-only" for="workspace-name" data-i18n="label_workspace_name">Workspace name</label>
             <input id="workspace-name" type="text" data-i18n-placeholder="placeholder_workspace_name" placeholder="Workspace name" data-ui="workspace-name" />
             <button id="workspace-save" data-ui="workspace-save" data-i18n-tooltip="tooltip_workspace_save" data-tooltip="Save all tabs in the current window as a workspace" data-i18n="btn_save_workspace">Save current window</button>
           </div>
@@ -256,7 +287,9 @@
             </label>
           </div>
           <div class="panel-row">
+            <label class="sr-only" for="budget-domain" data-i18n="label_budget_domain">Budget domain</label>
             <input id="budget-domain" type="text" data-i18n-placeholder="placeholder_domain" placeholder="example.com" data-ui="budget-domain" />
+            <label class="sr-only" for="budget-limit" data-i18n="label_budget_limit">Budget limit</label>
             <input id="budget-limit" type="number" min="1" step="1" value="5" data-ui="budget-limit" />
             <button id="budget-add" data-ui="budget-add" data-i18n-tooltip="tooltip_budget_add" data-tooltip="Set a max tab limit for this domain" data-i18n="btn_add_budget">Add budget</button>
           </div>

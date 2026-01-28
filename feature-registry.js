@@ -48,6 +48,15 @@ const FEATURE_REGISTRY = [
     ui: ["dashboard.html"]
   },
   {
+    id: "manual-grouping",
+    name: "Manual Tab Grouping",
+    description: "Add a tab to an existing group or create a new group from the dashboard.",
+    category: "Organization",
+    status: "stable",
+    tags: ["groups", "manual", "dashboard"],
+    ui: ["dashboard.html"]
+  },
+  {
     id: "sessions",
     name: "Sessions",
     description: "Save and restore windows with groups and pinned tabs preserved.",
@@ -143,6 +152,15 @@ const FEATURE_REGISTRY = [
     tags: ["analytics", "local"],
     ui: ["analytics.html", "settings.html"],
     settings: ["analyticsEnabled"]
+  },
+  {
+    id: "achievements",
+    name: "Achievements",
+    description: "Unlock milestones based on your browsing stats and tab habits.",
+    category: "Insights",
+    status: "stable",
+    tags: ["achievements", "milestones", "local"],
+    ui: ["achievements.html"]
   },
   {
     id: "export-import",
@@ -654,6 +672,30 @@ const SETTINGS_DOCS = [
     type: "boolean",
     defaultValue: true,
     category: "Insights"
+  },
+  {
+    key: "achievementsDateStyle",
+    label: "Achievement date display",
+    description: "Show achievement unlock time as relative or absolute.",
+    type: "enum",
+    defaultValue: "relative",
+    category: "Appearance"
+  },
+  {
+    key: "achievementsDateFormat",
+    label: "Achievement date format",
+    description: "Date format used for absolute achievement timestamps.",
+    type: "enum",
+    defaultValue: "locale",
+    category: "Appearance"
+  },
+  {
+    key: "achievementsDateClock",
+    label: "Achievement time format",
+    description: "Choose 12-hour or 24-hour clock for achievement timestamps.",
+    type: "enum",
+    defaultValue: "24h",
+    category: "Appearance"
   }
 ];
 

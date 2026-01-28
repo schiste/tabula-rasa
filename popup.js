@@ -148,6 +148,7 @@ async function renderReadingQueue() {
     const rm = document.createElement("button");
     rm.className = "reading-item-remove";
     rm.textContent = "\u00d7";
+    rm.setAttribute("aria-label", t("aria_remove_queue_item", item.title || item.url || t("untitled")));
     rm.addEventListener("click", async () => {
       await chrome.runtime.sendMessage({ type: "readingQueue:remove", id: item.id });
       renderReadingQueue();

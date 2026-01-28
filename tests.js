@@ -3,6 +3,7 @@ const output = document.getElementById("output");
 const summaryEl = document.getElementById("summary");
 let passed = 0;
 let failed = 0;
+let skipped = 0;
 
 function assert(condition, label) {
   if (condition) {
@@ -12,6 +13,11 @@ function assert(condition, label) {
     failed++;
     output.appendChild(mkLine("fail", `✗ ${label}`));
   }
+}
+
+function skip(label) {
+  skipped++;
+  output.appendChild(mkLine("skip", `↷ ${label}`));
 }
 
 function assertEqual(actual, expected, label) {
@@ -191,7 +197,89 @@ assert(ks !== null, "found keyboardShortcuts");
 assertEqual(ks.name, "Keyboard Shortcuts", "correct name");
 assertEqual(getFeature("nonexistent"), null, "nonexistent returns null");
 
-/* ── Summary ── */
-const total = passed + failed;
-summaryEl.textContent = `${passed}/${total} passed, ${failed} failed`;
-summaryEl.className = failed ? "summary fail" : "summary pass";
+/* ── A11y smoke checks ── */
+section("a11y smoke");
+
+function hasText(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function hasAccessibleName(el, doc) {
+  if (!el || !doc) return false;
+  const ariaLabel = el.getAttribute("aria-label");
+  if (hasText(ariaLabel)) return true;
+  const labelledBy = el.getAttribute("aria-labelledby");
+  if (hasText(labelledBy)) {
+    const ids = labelledBy.split(/\s+/).filter(Boolean);
+    for (const id of ids) {
+      const ref = doc.getElementById(id);
+      if (ref && hasText(ref.textContent)) return true;
+    }
+  }
+  if (el.id) {
+    const label = doc.querySelector(`label[for="${el.id}"]`);
+    if (label && hasText(label.textContent)) return true;
+  }
+  const parentLabel = el.closest && el.closest("label");
+  if (parentLabel && hasText(parentLabel.textContent)) return true;
+  return false;
+}
+
+async function loadDoc(path) {
+  try {
+    const res = await fetch(path);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const html = await res.text();
+    return new DOMParser().parseFromString(html, "text/html");
+  } catch (err) {
+    skip(`a11y scan skipped for ${path}: ${err.message}`);
+    return null;
+  }
+}
+
+async function scanDoc(path) {
+  const doc = await loadDoc(path);
+  if (!doc) return;
+  const inputs = [...doc.querySelectorAll("input, select, textarea")].filter((el) => {
+    const type = (el.getAttribute("type") || "").toLowerCase();
+    return type !== "hidden";
+  });
+  const unlabeledInputs = inputs.filter((el) => !hasAccessibleName(el, doc));
+  assert(
+    unlabeledInputs.length === 0,
+    `${path}: inputs/selects labeled`
+  );
+
+  const buttons = [...doc.querySelectorAll("button")];
+  const unlabeledButtons = buttons.filter((el) => {
+    if (hasText(el.textContent)) return false;
+    return !hasAccessibleName(el, doc);
+  });
+  assert(
+    unlabeledButtons.length === 0,
+    `${path}: buttons labeled`
+  );
+}
+
+async function runA11yChecks() {
+  await scanDoc("dashboard.html");
+  await scanDoc("settings.html");
+  await scanDoc("features.html");
+  await scanDoc("analytics.html");
+  await scanDoc("activity.html");
+  await scanDoc("reading-queue.html");
+  await scanDoc("popup.html");
+  const tip = document.createElement("button");
+  tip.setAttribute("data-tooltip", "Tooltip");
+  ensureTooltipTitle(tip);
+  assertEqual(tip.getAttribute("title"), "Tooltip", "ensureTooltipTitle adds title");
+}
+
+function finalize() {
+  const total = passed + failed + skipped;
+  summaryEl.textContent = `${passed}/${total} passed, ${failed} failed, ${skipped} skipped`;
+  summaryEl.className = failed ? "summary fail" : "summary pass";
+}
+
+finalize();
+runA11yChecks().then(finalize);

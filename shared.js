@@ -318,6 +318,57 @@ function createEmptyState(icon, text, hint) {
   return wrapper;
 }
 
+function ensureTooltipTitle(el) {
+  if (!el || !el.getAttribute) return;
+  if (el.hasAttribute("data-i18n-tooltip")) return;
+  const tip = el.getAttribute("data-tooltip");
+  if (!tip || el.hasAttribute("title")) return;
+  el.setAttribute("title", tip);
+}
+
+function applyTooltipTitles(root) {
+  if (!root || !root.querySelectorAll) return;
+  const items = root.querySelectorAll("[data-tooltip]");
+  for (let i = 0; i < items.length; i++) {
+    ensureTooltipTitle(items[i]);
+  }
+}
+
+if (typeof document !== "undefined") {
+  const tooltipRoot = document.documentElement;
+  if (tooltipRoot) {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", () => applyTooltipTitles(document));
+    } else {
+      applyTooltipTitles(document);
+    }
+    const observer = new MutationObserver((mutations) => {
+      for (const mutation of mutations) {
+        if (mutation.type === "attributes") {
+          ensureTooltipTitle(mutation.target);
+          continue;
+        }
+        for (const node of mutation.addedNodes) {
+          if (!node || node.nodeType !== 1) continue;
+          if (node.hasAttribute && node.hasAttribute("data-tooltip")) {
+            ensureTooltipTitle(node);
+          }
+          if (node.querySelectorAll) {
+            const tips = node.querySelectorAll("[data-tooltip]");
+            for (const tipNode of tips) ensureTooltipTitle(tipNode);
+          }
+        }
+      }
+    });
+    observer.observe(tooltipRoot, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-tooltip"],
+      childList: true
+    });
+  }
+}
+
 /* ── Feature Registry ── */
 
 const FEATURES = [

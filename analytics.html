@@ -7,7 +7,7 @@
     <link rel="stylesheet" href="settings.css" />
     <script src="theme.js"></script>
   </head>
-  <body>
+  <body data-page="analytics">
     <header data-ui="analytics-header">
       <div>
         <h1 data-i18n="nav_analytics">Analytics</h1>
@@ -18,49 +18,67 @@
         <a class="header-link" href="settings.html" data-i18n="nav_settings">Settings</a>
         <a class="header-link" href="features.html" data-i18n="nav_features">Features</a>
         <span class="header-link current" aria-current="page" data-i18n="nav_analytics">Analytics</span>
+        <a class="header-link" href="achievements.html" data-i18n="nav_achievements">Achievements</a>
         <a class="header-link" href="reading-queue.html" data-i18n="nav_reading_queue">Reading Queue</a>
         <a class="header-link" href="activity.html" data-i18n="nav_activity">Activity</a>
       </div>
     </header>
 
-    <main>
-      <section class="panel" data-ui="live-panel">
-        <h2 data-i18n="analytics_live">Live snapshot</h2>
-        <div class="panel-body">
-          <div class="panel-row">
-            <button id="capture-snapshot" data-ui="capture-snapshot" data-i18n-tooltip="tooltip_capture_snapshot" data-tooltip="Take a snapshot of current tab stats" data-tooltip-pos="bottom" data-i18n="btn_capture_snapshot">Capture snapshot</button>
+    <main class="analytics-layout">
+      <div class="analytics-column">
+        <section class="panel panel--hero" data-ui="live-panel">
+          <div class="panel-header">
+            <h2 data-i18n="analytics_live">Live snapshot</h2>
+            <div class="panel-header-meta" id="range-note"></div>
           </div>
-          <div id="live-grid" class="analytics-grid" data-ui="live-grid"></div>
-        </div>
-      </section>
+          <div class="panel-body">
+            <div class="panel-row analytics-controls">
+              <button id="capture-snapshot" class="btn-primary" data-ui="capture-snapshot" data-i18n-tooltip="tooltip_capture_snapshot" data-tooltip="Take a snapshot of current tab stats" data-tooltip-pos="bottom" data-i18n="btn_capture_snapshot">Capture snapshot</button>
+              <div id="analytics-status" class="status-message" role="status" aria-live="polite" aria-atomic="true" hidden></div>
+              <label class="field analytics-range">
+                <span data-i18n="label_range">Range</span>
+                <select id="range-select">
+                  <option value="7" data-i18n="opt_range_7">Last 7 days</option>
+                  <option value="30" data-i18n="opt_range_30">Last 30 days</option>
+                  <option value="90" data-i18n="opt_range_90">Last 90 days</option>
+                </select>
+              </label>
+            </div>
+            <div id="live-grid" class="analytics-grid" data-ui="live-grid"></div>
+          </div>
+        </section>
 
-      <section class="panel" data-ui="top-domains-panel">
-        <h2 data-i18n="analytics_top_domains">Top domains</h2>
-        <div class="panel-body">
-          <div id="top-domains" class="panel-list" data-ui="top-domains"></div>
-        </div>
-      </section>
+        <section class="panel" data-ui="top-domains-panel">
+          <h2 data-i18n="analytics_top_domains">Top domains</h2>
+          <div class="panel-body">
+            <div id="top-domains" class="panel-list" data-ui="top-domains"></div>
+          </div>
+        </section>
 
-      <section class="panel" data-ui="counters-panel">
-        <h2 data-i18n="analytics_counters">Automation counters</h2>
-        <div class="panel-body">
-          <div id="automation-counters" class="panel-list" data-ui="automation-counters"></div>
-        </div>
-      </section>
+        <section class="panel" data-ui="counters-panel">
+          <h2 data-i18n="analytics_counters">Automation counters</h2>
+          <div class="panel-body">
+            <div id="automation-counters" class="panel-list" data-ui="automation-counters"></div>
+          </div>
+        </section>
+      </div>
 
-      <section class="panel" id="heatmap-panel" data-ui="heatmap-panel" style="display:none">
-        <h2 data-i18n="analytics_heatmap">Tab Activity Heatmap</h2>
-        <div class="panel-body">
-          <div id="heatmap-grid" class="heatmap-grid" data-ui="heatmap-grid"></div>
-        </div>
-      </section>
+      <div class="analytics-column">
+        <section class="panel" id="heatmap-panel" data-ui="heatmap-panel" style="display:none">
+          <h2 data-i18n="analytics_heatmap">Tab Activity Heatmap</h2>
+          <div class="panel-body">
+            <div id="heatmap-grid" class="heatmap-grid" data-ui="heatmap-grid"></div>
+            <div id="heatmap-summary" class="heatmap-summary" aria-live="polite"></div>
+          </div>
+        </section>
 
-      <section class="panel" data-ui="history-panel">
-        <h2 data-i18n="analytics_history">History</h2>
-        <div class="panel-body">
-          <div id="history-table" class="analytics-table" data-ui="history-table"></div>
-        </div>
-      </section>
+        <section class="panel" data-ui="history-panel">
+          <h2 data-i18n="analytics_history">History</h2>
+          <div class="panel-body">
+            <div id="history-table" class="analytics-table-wrap" data-ui="history-table"></div>
+          </div>
+        </section>
+      </div>
     </main>
 
     <script src="feature-registry.js"></script>

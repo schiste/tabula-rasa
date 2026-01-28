@@ -18,6 +18,7 @@
         <a class="header-link" href="settings.html" data-i18n="nav_settings">Settings</a>
         <a class="header-link" href="features.html" data-i18n="nav_features">Features</a>
         <a class="header-link" href="analytics.html" data-i18n="nav_analytics">Analytics</a>
+        <a class="header-link" href="achievements.html" data-i18n="nav_achievements">Achievements</a>
         <a class="header-link" href="reading-queue.html" data-i18n="nav_reading_queue">Reading Queue</a>
         <a class="header-link" href="activity.html" data-i18n="nav_activity">Activity</a>
       </div>
@@ -26,7 +27,7 @@
     <section class="toolbar-wrap" data-ui="toolbar-wrap">
       <div class="toolbar" data-ui="toolbar">
         <div class="toolbar-section">
-          <span class="toolbar-label" data-i18n="toolbar_search">Search</span>
+          <label class="toolbar-label" for="search-input" data-i18n="toolbar_search">Search</label>
           <input id="search-input" class="search-input" type="search" data-i18n-placeholder="placeholder_search" placeholder="Search for a tab..." data-ui="search-input" />
           <button id="select-all-btn" class="select-all-btn" data-i18n="btn_select_all">Select all</button>
         </div>
@@ -34,6 +35,7 @@
         <div class="toolbar-section">
           <span class="toolbar-label" data-i18n="toolbar_display">Display</span>
           <label class="field" data-ui="view-mode-field">
+            <span class="sr-only" data-i18n="label_view">View type:</span>
             <select id="view-mode" data-ui="view-mode">
               <option value="group-domain" data-i18n="opt_groups_domains">Groups → Domains</option>
               <option value="group" data-i18n="opt_groups_only">Groups only</option>
@@ -42,6 +44,7 @@
             </select>
           </label>
           <label class="field" data-ui="sort-field">
+            <span class="sr-only" data-i18n="label_sort">Sort:</span>
             <select id="sort-select" data-ui="sort-select">
               <option value="lastAccessAsc" data-i18n="opt_last_access_oldest">Last access (oldest)</option>
               <option value="lastAccessDesc" data-i18n="opt_last_access_newest">Last access (newest)</option>
@@ -52,6 +55,7 @@
             </select>
           </label>
           <label class="scope" data-ui="scope-field">
+            <span class="sr-only" data-i18n="label_scope">Scope:</span>
             <select id="scope-select" data-ui="scope-select">
               <option value="all" data-i18n="opt_all_windows">All windows</option>
               <option value="current" data-i18n="opt_current_window">Current window</option>
@@ -66,6 +70,7 @@
             <div id="group-list" class="dropdown-list" data-ui="group-filter-list"></div>
           </details>
           <label class="field" data-ui="filter-pinned-field">
+            <span class="sr-only" data-i18n="label_pinned">Pinned:</span>
             <select id="filter-pinned" data-ui="filter-pinned">
               <option value="all" data-i18n="opt_all">All</option>
               <option value="pinned" data-i18n="opt_only_pinned">Only pinned</option>
@@ -117,9 +122,14 @@
       <div id="bucket-list" class="bucket-list" data-ui="group-list"></div>
     </main>
 
-    <div id="undo-toast" class="toast" data-ui="undo-toast" hidden>
+    <div id="undo-toast" class="toast" data-ui="undo-toast" role="status" aria-live="polite" aria-atomic="true" hidden>
       <span id="undo-text" data-ui="undo-text" data-i18n="tabs_closed">Tabs closed.</span>
       <button id="undo-button" data-ui="undo-button" data-i18n="btn_undo">Undo</button>
+    </div>
+
+    <div id="achievement-toast" class="toast" data-ui="achievement-toast" role="status" aria-live="polite" aria-atomic="true" hidden>
+      <span id="achievement-text" data-ui="achievement-text"></span>
+      <button id="achievement-view" data-ui="achievement-view" data-i18n="btn_view_achievements">View</button>
     </div>
 
     <template id="tab-row-template">
