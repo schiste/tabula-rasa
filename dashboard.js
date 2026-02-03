@@ -63,9 +63,11 @@ const dupList = null;
 const undoToast = document.getElementById("undo-toast");
 const undoText = document.getElementById("undo-text");
 const undoButton = document.getElementById("undo-button");
+const undoDismissButton = document.getElementById("undo-dismiss");
 const achievementToast = document.getElementById("achievement-toast");
 const achievementText = document.getElementById("achievement-text");
 const achievementViewBtn = document.getElementById("achievement-view");
+const achievementDismissButton = document.getElementById("achievement-dismiss");
 
 let achievementToastTimer = null;
 
@@ -1561,6 +1563,14 @@ async function deleteSession(sessionId) {
 }
 
 let undoTimer = null;
+function hideUndoToast() {
+  if (undoToast) undoToast.hidden = true;
+  if (undoTimer) {
+    clearTimeout(undoTimer);
+    undoTimer = null;
+  }
+}
+
 function showUndoToast(message) {
   if (!undoText || !undoToast) return;
   undoText.textContent = message;
@@ -1587,6 +1597,14 @@ function showAchievementToast(names) {
     achievementToast.hidden = true;
     achievementToastTimer = null;
   }, 8000);
+}
+
+function hideAchievementToast() {
+  if (achievementToast) achievementToast.hidden = true;
+  if (achievementToastTimer) {
+    clearTimeout(achievementToastTimer);
+    achievementToastTimer = null;
+  }
 }
 
 function render() {
@@ -1878,12 +1896,14 @@ if (dupCloseNewestButton) dupCloseNewestButton.addEventListener("click", () => c
 if (dupCloseOldestButton) dupCloseOldestButton.addEventListener("click", () => closeAllDuplicates(false));
 if (saveSessionButton) saveSessionButton.addEventListener("click", () => saveSession());
 if (sessionNameInput) sessionNameInput.addEventListener("keydown", (e) => { if (e.key === "Enter") saveSession(); });
-if (undoButton) undoButton.addEventListener("click", () => { chrome.sessions.restore(); undoToast.hidden = true; });
+if (undoButton) undoButton.addEventListener("click", () => { chrome.sessions.restore(); hideUndoToast(); });
+if (undoDismissButton) undoDismissButton.addEventListener("click", hideUndoToast);
 if (achievementViewBtn) achievementViewBtn.addEventListener("click", () => {
   chrome.runtime.sendMessage({ type: "achievements:clearPending" });
-  if (achievementToast) achievementToast.hidden = true;
+  hideAchievementToast();
   window.location.href = "achievements.html";
 });
+if (achievementDismissButton) achievementDismissButton.addEventListener("click", hideAchievementToast);
 if (refreshButton) refreshButton.addEventListener("click", () => loadData());
 
 /* Bulk bar buttons */

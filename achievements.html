@@ -47,9 +47,12 @@
       </section>
     </main>
 
-    <div id="achievement-toast" class="toast" data-ui="achievement-toast" role="status" aria-live="polite" aria-atomic="true" hidden>
-      <span id="achievement-text" data-ui="achievement-text"></span>
-      <button id="achievement-view" data-ui="achievement-view" data-i18n="btn_view_achievements">View</button>
+    <div class="toast-stack" data-ui="toast-stack" aria-live="polite">
+      <div id="achievement-toast" class="toast" data-ui="achievement-toast" role="status" aria-atomic="true" hidden>
+        <span id="achievement-text" data-ui="achievement-text"></span>
+        <button id="achievement-view" data-ui="achievement-view" data-i18n="btn_view_achievements">View</button>
+        <button id="achievement-dismiss" class="toast-dismiss" data-ui="achievement-dismiss" data-i18n-tooltip="tooltip_dismiss_toast" data-tooltip="Dismiss" data-tooltip-pos="top" aria-label="Dismiss">×</button>
+      </div>
     </div>
 
     <script src="feature-registry.js"></script>

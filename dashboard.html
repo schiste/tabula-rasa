@@ -122,14 +122,18 @@
       <div id="bucket-list" class="bucket-list" data-ui="group-list"></div>
     </main>
 
-    <div id="undo-toast" class="toast" data-ui="undo-toast" role="status" aria-live="polite" aria-atomic="true" hidden>
-      <span id="undo-text" data-ui="undo-text" data-i18n="tabs_closed">Tabs closed.</span>
-      <button id="undo-button" data-ui="undo-button" data-i18n="btn_undo">Undo</button>
-    </div>
+    <div class="toast-stack" data-ui="toast-stack" aria-live="polite">
+      <div id="undo-toast" class="toast" data-ui="undo-toast" role="status" aria-atomic="true" hidden>
+        <span id="undo-text" data-ui="undo-text" data-i18n="tabs_closed">Tabs closed.</span>
+        <button id="undo-button" data-ui="undo-button" data-i18n="btn_undo">Undo</button>
+        <button id="undo-dismiss" class="toast-dismiss" data-ui="undo-dismiss" data-i18n-tooltip="tooltip_dismiss_toast" data-tooltip="Dismiss" data-tooltip-pos="top" aria-label="Dismiss">×</button>
+      </div>
 
-    <div id="achievement-toast" class="toast" data-ui="achievement-toast" role="status" aria-live="polite" aria-atomic="true" hidden>
-      <span id="achievement-text" data-ui="achievement-text"></span>
-      <button id="achievement-view" data-ui="achievement-view" data-i18n="btn_view_achievements">View</button>
+      <div id="achievement-toast" class="toast" data-ui="achievement-toast" role="status" aria-atomic="true" hidden>
+        <span id="achievement-text" data-ui="achievement-text"></span>
+        <button id="achievement-view" data-ui="achievement-view" data-i18n="btn_view_achievements">View</button>
+        <button id="achievement-dismiss" class="toast-dismiss" data-ui="achievement-dismiss" data-i18n-tooltip="tooltip_dismiss_toast" data-tooltip="Dismiss" data-tooltip-pos="top" aria-label="Dismiss">×</button>
+      </div>
     </div>
 
     <template id="tab-row-template">

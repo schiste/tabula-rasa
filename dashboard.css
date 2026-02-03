@@ -903,10 +903,19 @@ main {
   color: var(--muted);
 }
 
-.toast {
+.toast-stack {
   position: fixed;
   bottom: 16px;
   inset-inline-end: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-end;
+  z-index: 40;
+}
+
+.toast {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -917,6 +926,10 @@ main {
   border: 1px solid var(--border);
   box-shadow: var(--shadow-elevated);
   animation: toastSlideIn 250ms ease-out;
+}
+
+.toast[hidden] {
+  display: none !important;
 }
 
 .toast::before {
@@ -932,6 +945,21 @@ main {
   font-size: 11px;
   font-weight: 700;
   flex-shrink: 0;
+}
+
+.toast-dismiss {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 999px;
+}
+
+.toast-dismiss:hover {
+  color: var(--text);
+  background: var(--accent-subtle);
 }
 
 @keyframes toastSlideIn {

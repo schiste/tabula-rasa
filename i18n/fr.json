@@ -288,6 +288,7 @@
   "tooltip_close_group": "Fermer tous les onglets de ce groupe",
   "tooltip_add_to_group": "Ajouter cet onglet à un groupe",
   "tooltip_refresh_achievements": "Recalculer les succès à partir des onglets actuels",
+  "tooltip_dismiss_toast": "Fermer la notification",
   "tooltip_open_next": "Ouvrir le prochain onglet en file d'attente",
   "tooltip_discard_inactive": "Décharger les onglets inactifs pour économiser la mémoire",
   "tooltip_capture_snapshot": "Prendre un instantané des statistiques d'onglets actuelles",

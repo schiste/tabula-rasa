@@ -275,6 +275,7 @@
   "tooltip_close_group": "Close all tabs in this group",
   "tooltip_add_to_group": "Add this tab to a group",
   "tooltip_refresh_achievements": "Recompute achievements from current tabs",
+  "tooltip_dismiss_toast": "Dismiss notification",
   "tooltip_open_next": "Open the next queued tab",
   "tooltip_discard_inactive": "Unload inactive tabs to save memory",
   "tooltip_capture_snapshot": "Take a snapshot of current tab stats",

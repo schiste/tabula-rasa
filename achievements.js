@@ -12,6 +12,7 @@ const statusEl = document.getElementById("achievements-status");
 const achievementToast = document.getElementById("achievement-toast");
 const achievementText = document.getElementById("achievement-text");
 const achievementViewBtn = document.getElementById("achievement-view");
+const achievementDismissBtn = document.getElementById("achievement-dismiss");
 
 let refreshTimer = null;
 let refreshInFlight = false;
@@ -129,6 +130,14 @@ function showAchievementToast(names) {
     achievementToast.hidden = true;
     achievementToastTimer = null;
   }, 8000);
+}
+
+function hideAchievementToast() {
+  if (achievementToast) achievementToast.hidden = true;
+  if (achievementToastTimer) {
+    clearTimeout(achievementToastTimer);
+    achievementToastTimer = null;
+  }
 }
 
 function renderSummary(stats, state) {
@@ -327,9 +336,10 @@ async function init() {
 if (refreshBtn) refreshBtn.addEventListener("click", () => refreshAchievements());
 if (achievementViewBtn) {
   achievementViewBtn.addEventListener("click", () => {
-    achievementToast.hidden = true;
+    hideAchievementToast();
   });
 }
+if (achievementDismissBtn) achievementDismissBtn.addEventListener("click", hideAchievementToast);
 
 chrome.tabs.onCreated.addListener(scheduleRefresh);
 chrome.tabs.onRemoved.addListener(scheduleRefresh);
