@@ -13,7 +13,13 @@ function tabsQuery(query) {
 }
 
 function tabGroupsQuery(query) {
-  return new Promise((resolve) => chrome.tabGroups.query(query, resolve));
+  return new Promise((resolve) => {
+    if (!chrome.tabGroups || !chrome.tabGroups.query) {
+      resolve([]);
+      return;
+    }
+    chrome.tabGroups.query(query, resolve);
+  });
 }
 
 function createWindow(options) {
@@ -33,7 +39,13 @@ function groupTabIds(options) {
 }
 
 function updateGroup(groupId, options) {
-  return new Promise((resolve) => chrome.tabGroups.update(groupId, options, resolve));
+  return new Promise((resolve) => {
+    if (!chrome.tabGroups || !chrome.tabGroups.update) {
+      resolve(null);
+      return;
+    }
+    chrome.tabGroups.update(groupId, options, resolve);
+  });
 }
 
 function getLocal(key, fallback) {
