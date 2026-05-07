@@ -177,13 +177,102 @@ function loadSettings() {
   });
 }
 
+/**
+ * Whitelist of setting keys that get mirrored into `chrome.storage.sync` so
+ * they roam across the user's signed-in Chrome profiles. Choice rules:
+ *   - Small (<1 KB serialised): sync's per-item quota is 8 KB
+ *   - Portable: makes sense on every device (e.g. thresholds, weights,
+ *     feature toggles, language); excludes per-device state
+ *   - User-tuned, not recorded: configuration the user changed deliberately,
+ *     not telemetry/history/log data which would balloon the sync quota
+ * `language` is intentionally synced too — switching browsers shouldn't
+ * change UI language. Anything not in this list stays local-only.
+ */
+const SYNCABLE_SETTING_KEYS = new Set([
+  // Feature toggles
+  "featureSmartHibernate", "featureKeyboardShortcuts", "featureOmniboxSearch",
+  "featureDomainBudget", "featureReadingQueue", "featureClosedHistory",
+  "featureActivityLog", "featurePinnedGuardian", "featureRegexAutoGroup",
+  "featureHeatmap", "featureSmartSuggestions", "featureSplitView",
+  "featurePredictivePreload", "featureLanguageDetection",
+  "aiEnabled", "featureAiNaming", "featureAiSearch", "featureAiSessionSummary",
+  "featureAiClustering", "featureTabSummaries",
+  // Hibernation tuning
+  "hibernateMemoryThreshold", "hibernateMemoryThresholdMedium",
+  "hibernateMemoryThresholdHigh", "hibernateMemoryThresholdCritical",
+  "hibernateMinAgeMinutes", "hibernateAgeWeight",
+  "hibernatePerWindowStratify", "hibernateAdaptivePercent",
+  "hibernateDomainWeights", "hibernateNotifyOnCycle",
+  // Other small portable preferences
+  "language", "theme", "viewMode", "groupByGroup", "groupByDomain",
+  "domainBudgetDefault", "domainBudgets",
+  "preloadMinConfidence", "preloadMaxUrls",
+  "duplicatesMatchMode"
+]);
+
+function isSyncableKey(key) {
+  return SYNCABLE_SETTING_KEYS.has(key);
+}
+
+/**
+ * Saves a partial settings object to local. Keys present in
+ * `SYNCABLE_SETTING_KEYS` are also written to sync, best-effort: a sync
+ * failure (quota / network / signed-out) is logged but doesn't fail the
+ * save — local storage remains the source of truth.
+ *
+ * Reads still come from local (see `loadSettings`); sync is the *write*
+ * mirror that propagates cross-device. On `storage.onChanged` for sync
+ * keys (wired separately), we copy the new value back into local so the
+ * other devices' edits become visible.
+ */
 function saveSettings(partial) {
   return new Promise((resolve) => {
     if (!chrome.storage || !chrome.storage.local) {
       resolve();
       return;
     }
-    chrome.storage.local.set(partial, () => resolve());
+    chrome.storage.local.set(partial, () => {
+      if (chrome.storage.sync) {
+        const syncPart = {};
+        for (const [k, v] of Object.entries(partial)) {
+          if (isSyncableKey(k)) syncPart[k] = v;
+        }
+        if (Object.keys(syncPart).length === 0) { resolve(); return; }
+        chrome.storage.sync.set(syncPart, () => {
+          if (chrome.runtime.lastError) {
+            // Common: 8KB per-item or 100KB total quota exceeded for large
+            // domain-weight maps. Local already saved successfully; this
+            // only means cross-device sync won't propagate the change.
+            console.warn("[settings] sync mirror failed:", chrome.runtime.lastError.message);
+          }
+          resolve();
+        });
+      } else {
+        resolve();
+      }
+    });
+  });
+}
+
+/**
+ * Pull any sync-side changes into local. Called at startup and on
+ * `chrome.storage.onChanged(sync)`. Last-write-wins by Chrome's own sync
+ * resolution. Local is the read source of truth so this is a one-way
+ * sync→local copy after each remote change.
+ */
+function pullSyncableSettingsToLocal() {
+  return new Promise((resolve) => {
+    if (!chrome.storage || !chrome.storage.sync) { resolve(); return; }
+    const wanted = Array.from(SYNCABLE_SETTING_KEYS);
+    chrome.storage.sync.get(wanted, (data) => {
+      if (chrome.runtime.lastError) { resolve(); return; }
+      const present = {};
+      for (const [k, v] of Object.entries(data || {})) {
+        if (v !== undefined) present[k] = v;
+      }
+      if (Object.keys(present).length === 0) { resolve(); return; }
+      chrome.storage.local.set(present, () => resolve());
+    });
   });
 }
 

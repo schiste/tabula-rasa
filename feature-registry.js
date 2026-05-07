@@ -417,6 +417,17 @@ const FEATURE_REGISTRY = [
     ui: ["dashboard.html"]
   },
   {
+    id: "settings-backup",
+    name: "Settings export / import",
+    description: "Export every Tabula Rasa setting (and stored data) as JSON to the clipboard, or import a previously-exported snapshot. Useful for moving config between profiles or sharing tuned domain weights with a teammate.",
+    category: "Storage",
+    status: "stable",
+    tags: ["backup", "config", "portability"],
+    toggleable: false,
+    tier: "core",
+    ui: ["settings.html"]
+  },
+  {
     id: "tab-tags-and-notes",
     name: "Tab tags & notes",
     description: "Per-URL tags and free-form notes on every tab in the dashboard. Tags appear as inline chips (click to filter, × to remove); notes open a sticky-note style textarea below the row. Saved per-URL (not per-tab-id), so re-opening the same page from history restores annotations. Tags also surface in a toolbar filter strip with usage counts.",
@@ -426,6 +437,17 @@ const FEATURE_REGISTRY = [
     toggleable: false,
     tier: "core",
     ui: ["dashboard.html"]
+  },
+  {
+    id: "settings-cross-device-sync",
+    name: "Cross-device settings sync",
+    description: "Portable settings (feature toggles, hibernation tuning, language, theme, view mode, domain budgets, domain weights) roam through chrome.storage.sync to every Chrome profile signed into the same Google account. Local-only state — closed-tab history, snoozes, sessions, analytics — stays on the device. Conflicts use Chrome's last-write-wins.",
+    category: "Storage",
+    status: "stable",
+    tags: ["sync", "portability", "preferences"],
+    toggleable: false,
+    tier: "core",
+    ui: ["settings.html"]
   },
   {
     id: "smart-hibernate",

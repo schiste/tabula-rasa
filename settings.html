@@ -410,6 +410,14 @@
           </div>
 
           <hr class="panel-divider" />
+          <h3 class="panel-section-title" data-i18n="settings_sub_backup">Settings backup</h3>
+          <div class="panel-row">
+            <button id="settings-export" class="btn-primary" data-i18n="btn_settings_export" data-tooltip="Copy a JSON snapshot of every Tabula Rasa setting to the clipboard" data-tooltip-pos="bottom">Export settings (clipboard)</button>
+            <button id="settings-import" class="btn-secondary" data-i18n="btn_settings_import" data-tooltip="Paste a previously exported snapshot to restore settings" data-tooltip-pos="bottom">Import settings…</button>
+            <span id="settings-backup-status" class="status-message" role="status" aria-live="polite" hidden></span>
+          </div>
+
+          <hr class="panel-divider" />
           <h3 class="panel-section-title" data-i18n="settings_sub_preload">Predictive Preload</h3>
           <div class="panel-row">
             <label class="field toggle">

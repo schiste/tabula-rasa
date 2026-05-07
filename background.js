@@ -1100,6 +1100,73 @@ async function computeSuggestions() {
 
 /* ── Feature 11: Discard Manager ── */
 
+/**
+ * Recognises hostnames typical of local development:
+ *   - `localhost`, `localhost.localdomain`
+ *   - IPv4 literals (`127.0.0.1`, `192.168.1.5`, etc.)
+ *   - IPv6 literals (in URL syntax: bracketed `[::1]`, `[fe80::…]`)
+ *   - mDNS / bonjour hostnames ending in `.local`
+ * Used by the dashboard's "Close localhost / IP tabs" button so dev tabs
+ * left over from a long debugging session disappear in one click without
+ * touching production tabs.
+ */
+function isLocalOrIpHost(host) {
+  if (!host || typeof host !== "string") return false;
+  const h = host.toLowerCase();
+  if (h === "localhost" || h === "localhost.localdomain") return true;
+  if (h.endsWith(".local")) return true;
+  // IPv4 literal: four 0-255 dotted decimals.
+  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(h)) {
+    return h.split(".").every((n) => Number(n) >= 0 && Number(n) <= 255);
+  }
+  // IPv6 literal in URL hostname form (URL parses as bracketed; the
+  // brackets are stripped from `URL.hostname`, so we test after-the-fact
+  // by allowing `:` plus hex. Excludes `:port` on IPv4 cases.)
+  if (h.includes(":") && /^[a-f0-9:]+$/.test(h)) return true;
+  return false;
+}
+
+async function closeLocalAndIpHostTabs() {
+  const tabs = await tabsQuery({});
+  const toClose = [];
+  const skippedPinned = [];
+  for (const t of tabs) {
+    const url = t.url || t.pendingUrl || "";
+    let host = "";
+    try { host = new URL(url).hostname; } catch { continue; }
+    if (!isLocalOrIpHost(host)) continue;
+    if (t.pinned) { skippedPinned.push(t.id); continue; }
+    toClose.push(t.id);
+  }
+  if (toClose.length) {
+    await chrome.tabs.remove(toClose);
+    incrementAnalytics("localhostTabsClosed", toClose.length);
+    logActivity("close-localhost", { closed: toClose.length, skippedPinned: skippedPinned.length });
+  }
+  return { closed: toClose.length, skippedPinned: skippedPinned.length };
+}
+
+/**
+ * Atomic settings restore from an export. Treats unknown keys as benign
+ * (stored anyway — future versions may consume them) but only writes if
+ * the snapshot is a plain object. After write, refreshes the in-memory
+ * cache and re-schedules every alarm so the new settings take effect
+ * without requiring a service-worker restart.
+ */
+async function importSettingsSnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) {
+    return { ok: false, error: "snapshot must be a plain object" };
+  }
+  try {
+    await chrome.storage.local.set(snapshot);
+    await refreshSettingsCache();
+    await refreshSchedules();
+    return { ok: true, keys: Object.keys(snapshot).length };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+}
+
 async function discardTabs(tabIds) {
   const results = [];
   for (const id of tabIds) {
@@ -1911,6 +1978,9 @@ async function refreshSchedules() {
 /* ── Event listeners ── */
 
 chrome.runtime.onInstalled.addListener(async () => {
+  // Pull synced settings BEFORE filling the cache so a fresh install on a
+  // new device picks up the user's portable preferences immediately.
+  await pullSyncableSettingsToLocal();
   await refreshSettingsCache();
   await refreshSchedules();
   await ensureDailySnapshot();
@@ -1937,6 +2007,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 });
 
 chrome.runtime.onStartup.addListener(async () => {
+  await pullSyncableSettingsToLocal();
   await refreshSettingsCache();
   await refreshSchedules();
   await ensureDailySnapshot();
@@ -1944,6 +2015,23 @@ chrome.runtime.onStartup.addListener(async () => {
 });
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
+  // Sync-side mutations (the user changed a setting on another device,
+  // Chrome propagated it here): mirror the new values into local so the
+  // rest of the extension — which always reads from local — sees them on
+  // its next read. We then fall through to the local-side logic below by
+  // letting the subsequent `local` change event trigger naturally.
+  if (areaName === "sync") {
+    const updates = {};
+    for (const [key, change] of Object.entries(changes)) {
+      if (typeof isSyncableKey === "function" && isSyncableKey(key) && change && "newValue" in change) {
+        updates[key] = change.newValue;
+      }
+    }
+    if (Object.keys(updates).length > 0 && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.set(updates);
+    }
+    return;
+  }
   if (areaName !== "local") return;
   const watched = [
     "closeOldTabsEnabled", "closeOldTabsDays", "closeOldTabsIncludePinned",
@@ -1974,12 +2062,41 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   }
 });
 
+/**
+ * Wraps an alarm handler with two pieces of MV3 hygiene:
+ *   1. Refreshes the settings cache before invoking it, because the
+ *      service worker may have been killed and respawned for this alarm
+ *      with a stale (or empty) cache. Without this, freshly-changed
+ *      settings would silently not apply.
+ *   2. Times the handler and warns if it crosses a budget. The whole
+ *      point of the extension is to be lightweight; a handler that
+ *      slips into a 200ms+ pattern is exactly the regression we want
+ *      to learn about early.
+ */
+function wrapAlarmHandler(name, fn, budgetMs = 200) {
+  return async () => {
+    const start = Date.now();
+    try {
+      await refreshSettingsCache();
+      await fn();
+    } catch (err) {
+      console.error(`[alarm:${name}] failed`, err);
+    } finally {
+      const elapsed = Date.now() - start;
+      if (elapsed > budgetMs) {
+        console.warn(`[alarm:${name}] slow tick: ${elapsed}ms (budget ${budgetMs}ms)`);
+        logActivity("perf:slow-alarm", { name, elapsed, budgetMs });
+      }
+    }
+  };
+}
+
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === CLOSE_OLD_TABS_ALARM) runCloseOldTabs();
-  if (alarm.name === OLD_TABS_ALARM) runOldTabsGrouping();
-  if (alarm.name === SNOOZE_ALARM) restoreDueSnoozes();
-  if (alarm.name === ANALYTICS_ALARM) ensureDailySnapshot();
-  if (alarm.name === HIBERNATE_ALARM) hibernationCheck();
+  if (alarm.name === CLOSE_OLD_TABS_ALARM) wrapAlarmHandler("closeOldTabs", runCloseOldTabs)();
+  if (alarm.name === OLD_TABS_ALARM) wrapAlarmHandler("oldTabsGrouping", runOldTabsGrouping)();
+  if (alarm.name === SNOOZE_ALARM) wrapAlarmHandler("snooze", restoreDueSnoozes)();
+  if (alarm.name === ANALYTICS_ALARM) wrapAlarmHandler("analytics", ensureDailySnapshot)();
+  if (alarm.name === HIBERNATE_ALARM) wrapAlarmHandler("hibernate", hibernationCheck, 500)();
 });
 
 chrome.tabs.onCreated.addListener((tab) => {
@@ -2137,6 +2254,96 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     suppressTabs(message.tabIds, Number(message.ttlMs) || 10000);
     sendResponse({ ok: true });
     return;
+  }
+
+  if (message.type === "tabs:closeLocalAndIpHosts") {
+    closeLocalAndIpHostTabs().then((result) => sendResponse({ ok: true, ...result }));
+    return true;
+  }
+
+  // List saved sessions for the popup picker. Returns trimmed metadata
+  // (id, name, count, createdAt) — not the full tab list — to keep the
+  // round-trip small when there are many sessions.
+  if (message.type === "sessions:list") {
+    chrome.storage.local.get([SESSIONS_KEY]).then((data) => {
+      const arr = Array.isArray(data[SESSIONS_KEY]) ? data[SESSIONS_KEY] : [];
+      const summaries = arr
+        .slice()
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+        .map((s, idx) => ({
+          // Older saves don't have an explicit id; fall back to createdAt
+          // (good enough as a stable handle since we sort by it anyway).
+          id: s.id || s.createdAt || idx,
+          name: s.name || "",
+          count: Array.isArray(s.tabs) ? s.tabs.length : 0,
+          createdAt: s.createdAt || 0
+        }));
+      sendResponse({ ok: true, sessions: summaries });
+    });
+    return true;
+  }
+
+  // Save the current window-set as a new session (popup uses this so the
+  // payload is built in the SW where it's cheap, not in the soon-to-close
+  // popup context).
+  if (message.type === "sessions:save") {
+    (async () => {
+      const tabs = await tabsQuery({});
+      const session = {
+        id: Date.now(),
+        name: message.name || `Session ${new Date().toLocaleDateString()}`,
+        tabs: tabs.map(t => ({ url: t.url || t.pendingUrl, title: t.title })),
+        createdAt: Date.now()
+      };
+      const data = await chrome.storage.local.get([SESSIONS_KEY]);
+      const list = Array.isArray(data[SESSIONS_KEY]) ? data[SESSIONS_KEY] : [];
+      list.unshift(session);
+      // Cap at 50 — older saves get evicted FIFO. Matches the prior
+      // popup behaviour (was also 50, just under a different key).
+      await chrome.storage.local.set({ [SESSIONS_KEY]: list.slice(0, 50) });
+      sendResponse({ ok: true, id: session.id, count: session.tabs.length });
+    })();
+    return true;
+  }
+
+  // Restore a session by id. Lives in the SW (not the popup) because the
+  // popup window dies the moment the user clicks outside it — if we did
+  // the restore in the popup, half-created tabs could be orphaned.
+  if (message.type === "sessions:restore") {
+    (async () => {
+      const data = await chrome.storage.local.get([SESSIONS_KEY]);
+      const list = Array.isArray(data[SESSIONS_KEY]) ? data[SESSIONS_KEY] : [];
+      const target = list.find(s => (s.id || s.createdAt) === message.id);
+      if (!target || !Array.isArray(target.tabs) || target.tabs.length === 0) {
+        sendResponse({ ok: false, reason: "not-found-or-empty" });
+        return;
+      }
+      const tabs = target.tabs.filter(t => t && t.url);
+      if (!tabs.length) { sendResponse({ ok: false, reason: "empty" }); return; }
+      // Open a new window with the first tab, then create the rest into it.
+      // Mirrors `restoreSession` in dashboard.js but trimmed (no
+      // unloaded-tab discard, no pinning) — popup users are restoring the
+      // session to keep working in it, so eager activation is the right
+      // default here.
+      const win = await new Promise(resolve =>
+        chrome.windows.create({ url: tabs[0].url, focused: true }, resolve));
+      for (let i = 1; i < tabs.length; i++) {
+        await new Promise(resolve =>
+          chrome.tabs.create({ windowId: win.id, url: tabs[i].url, active: false }, resolve));
+      }
+      sendResponse({ ok: true, count: tabs.length, windowId: win.id });
+    })();
+    return true;
+  }
+
+  if (message.type === "settings:export") {
+    chrome.storage.local.get(null).then((all) => sendResponse({ ok: true, snapshot: all }));
+    return true;
+  }
+
+  if (message.type === "settings:import") {
+    importSettingsSnapshot(message.snapshot).then((res) => sendResponse(res));
+    return true;
   }
 
   if (message.type === "snooze:create") {

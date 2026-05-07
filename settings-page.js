@@ -1256,6 +1256,9 @@ const hibernatePerWindowStratifyToggle = document.getElementById("hibernate-per-
 const hibernateAdaptivePercentInput = document.getElementById("hibernate-adaptive-percent");
 const hibernateDomainWeightsInput = document.getElementById("hibernate-domain-weights");
 const hibernateNotifyOnCycleToggle = document.getElementById("hibernate-notify-on-cycle");
+const settingsExportButton = document.getElementById("settings-export");
+const settingsImportButton = document.getElementById("settings-import");
+const settingsBackupStatus = document.getElementById("settings-backup-status");
 
 /**
  * Parses the per-domain weights textarea. Two formats accepted per line:
@@ -1406,6 +1409,61 @@ if (hibernateDomainWeightsInput) hibernateDomainWeightsInput.addEventListener("c
   hibernateDomainWeightsInput.value = stringifyDomainWeights(parsed);
 });
 if (hibernateNotifyOnCycleToggle) hibernateNotifyOnCycleToggle.addEventListener("change", () => updateSetting("hibernateNotifyOnCycle", hibernateNotifyOnCycleToggle.checked));
+
+/**
+ * Settings backup/restore. Export copies a full `chrome.storage.local`
+ * dump (settings, snoozes, sessions, history, analytics, …) to the
+ * clipboard as JSON. Import asks for a paste, validates it parses, then
+ * round-trips through the background's `settings:import` handler so the
+ * service worker re-reads its cache and re-schedules alarms.
+ */
+function showBackupStatus(text, kind = "info") {
+  if (!settingsBackupStatus) return;
+  settingsBackupStatus.hidden = false;
+  settingsBackupStatus.textContent = text;
+  settingsBackupStatus.dataset.kind = kind;
+  setTimeout(() => { settingsBackupStatus.hidden = true; }, 4000);
+}
+
+if (settingsExportButton) {
+  settingsExportButton.addEventListener("click", async () => {
+    try {
+      const res = await sendMessage({ type: "settings:export" });
+      if (!res || !res.ok || !res.snapshot) {
+        showBackupStatus("Export failed.", "error");
+        return;
+      }
+      const json = JSON.stringify(res.snapshot, null, 2);
+      await navigator.clipboard.writeText(json);
+      const keyCount = Object.keys(res.snapshot).length;
+      showBackupStatus(`Copied ${keyCount} keys to clipboard.`, "success");
+    } catch (err) {
+      showBackupStatus("Clipboard write failed: " + (err && err.message), "error");
+    }
+  });
+}
+
+if (settingsImportButton) {
+  settingsImportButton.addEventListener("click", async () => {
+    const input = window.prompt("Paste exported settings JSON:");
+    if (!input) return;
+    let parsed;
+    try { parsed = JSON.parse(input); }
+    catch (err) {
+      showBackupStatus("Not valid JSON: " + err.message, "error");
+      return;
+    }
+    const res = await sendMessage({ type: "settings:import", snapshot: parsed });
+    if (res && res.ok) {
+      showBackupStatus(`Imported ${res.keys} keys. Reloading settings…`, "success");
+      // Refresh the in-page state from the new storage.
+      settings = await loadSettings();
+      applySettingsToUI();
+    } else {
+      showBackupStatus("Import failed: " + (res && res.error), "error");
+    }
+  });
+}
 if (predictivePreloadToggle) predictivePreloadToggle.addEventListener("change", () => updateSetting("featurePredictivePreload", predictivePreloadToggle.checked));
 if (preloadMinConfidenceInput) preloadMinConfidenceInput.addEventListener("change", () => updateSetting("preloadMinConfidence", Number(preloadMinConfidenceInput.value) || 5));
 if (preloadMaxUrlsInput) preloadMaxUrlsInput.addEventListener("change", () => updateSetting("preloadMaxUrls", Number(preloadMaxUrlsInput.value) || 3));
