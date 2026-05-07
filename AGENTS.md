@@ -41,6 +41,32 @@ These instructions ensure new work stays consistent, private, and stable.
   - Be documented in `SETTINGS_DOCS` in `feature-registry.js`.
   - Be wired to UI in `settings-page.js`.
 
+## i18n consistency
+- Every `data-i18n="key"` attribute referenced from any `*.html` page **must**
+  have a matching entry in **every** locale file under `i18n/` (currently
+  `i18n/en.json` and `i18n/fr.json`).
+- Same rule applies to keys referenced from JS via `t("key")` calls
+  (`analytics.js`, `dashboard.js`, etc.).
+- Run `node scripts/check-i18n.js` before committing any UI change. The
+  script exits non-zero on any missing key. Treat this as a hard gate —
+  missing keys silently degrade to displaying the raw key string in the UI.
+- When adding a new locale, copy `i18n/en.json` as the seed and translate
+  every key. The audit script will flag the file the moment a new key
+  is added without a translation in the new locale.
+
+## Pre-commit hook (one-time setup after clone)
+- Run once after cloning:
+  ```
+  git config core.hooksPath scripts/git-hooks
+  ```
+  This points git at the tracked `scripts/git-hooks/` directory (instead of
+  the per-clone `.git/hooks/`), so every commit runs:
+    1. `node scripts/check-i18n.js` — blocks on missing i18n keys.
+    2. `node scripts/generate-docs.js` — blocks if the generated docs would
+       differ from what's committed (i.e., the registry changed but
+       `docs/FEATURES.md` / `docs/SETTINGS.md` weren't re-staged).
+- Bypass for emergency commits: `SKIP_TABULA_HOOKS=1 git commit …`.
+
 ## Analytics
 - Analytics is local-only.
 - If you add new actions (close/restore/auto-clean), increment analytics via

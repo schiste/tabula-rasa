@@ -1,0 +1,50 @@
+#!/bin/sh
+# Tabula Rasa pre-commit hook.
+#
+# Wired via `git config core.hooksPath scripts/git-hooks` (run once after
+# cloning the repo). See AGENTS.md → "i18n consistency".
+#
+# Two gates, in order:
+#   1. i18n key audit — fails if any `data-i18n` / `t("…")` key is missing
+#      from any locale file. Missing keys silently degrade the UI.
+#   2. Docs freshness — `feature-registry.js` is the single source of truth
+#      for `docs/FEATURES.md` and `docs/SETTINGS.md`. If running the doc
+#      generator changes them, the committed docs are stale and we block.
+#
+# Both gates exit non-zero on failure to abort the commit. Pass an env var
+# `SKIP_TABULA_HOOKS=1` to bypass (for emergency commits only).
+
+set -e
+
+if [ "${SKIP_TABULA_HOOKS:-0}" = "1" ]; then
+  echo "[pre-commit] SKIP_TABULA_HOOKS=1 — skipping hooks"
+  exit 0
+fi
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+# Gate 1: i18n key audit.
+if ! node scripts/check-i18n.js; then
+  echo "[pre-commit] i18n audit failed. Fix missing keys in i18n/*.json or remove the references." >&2
+  exit 1
+fi
+
+# Gate 2: docs freshness. Hash before & after running the generator; any
+# diff means the committed docs don't match the registry on disk.
+before_features=$(git hash-object docs/FEATURES.md 2>/dev/null || echo "")
+before_settings=$(git hash-object docs/SETTINGS.md 2>/dev/null || echo "")
+node scripts/generate-docs.js >/dev/null
+after_features=$(git hash-object docs/FEATURES.md 2>/dev/null || echo "")
+after_settings=$(git hash-object docs/SETTINGS.md 2>/dev/null || echo "")
+
+if [ "$before_features" != "$after_features" ] || [ "$before_settings" != "$after_settings" ]; then
+  echo "" >&2
+  echo "[pre-commit] docs/FEATURES.md or docs/SETTINGS.md is out of date." >&2
+  echo "[pre-commit] The generator just rewrote them; run:" >&2
+  echo "[pre-commit]   git add docs/FEATURES.md docs/SETTINGS.md" >&2
+  echo "[pre-commit] and retry the commit." >&2
+  exit 1
+fi
+
+exit 0

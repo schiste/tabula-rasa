@@ -107,6 +107,12 @@ function applyI18n(root) {
     var tiKey = ti.getAttribute("data-i18n-title");
     if (tiKey) ti.title = t(tiKey);
   }
+  var ariaLabels = root.querySelectorAll("[data-i18n-aria-label]");
+  for (var m = 0; m < ariaLabels.length; m++) {
+    var al = ariaLabels[m];
+    var alKey = al.getAttribute("data-i18n-aria-label");
+    if (alKey) al.setAttribute("aria-label", t(alKey));
+  }
 }
 
 async function initI18n(options) {
