@@ -1,0 +1,9 @@
+# macOS
+.DS_Store
+
+# Local tooling
+.chau7/
+
+# Build output
+dist/
+*.profraw
