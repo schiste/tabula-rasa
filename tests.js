@@ -197,6 +197,142 @@ assert(ks !== null, "found keyboardShortcuts");
 assertEqual(ks.name, "Keyboard Shortcuts", "correct name");
 assertEqual(getFeature("nonexistent"), null, "nonexistent returns null");
 
+/* ── Hibernation policy ─── */
+section("hibernation policy");
+
+(function hibernationTests() {
+  // Stable epoch reference so age-based scores are deterministic.
+  const NOW = Date.UTC(2026, 0, 1, 12, 0, 0);
+  const oneHourAgo = NOW - 3600 * 1000;
+  const oneWeekAgo = NOW - 7 * 24 * 3600 * 1000;
+  const fiveMinAgo = NOW - 5 * 60 * 1000;
+
+  // --- hibernationScore -----------------------------------------------------
+
+  // The -100 penalty doesn't dominate every age — ancient active tabs can
+  // still net positive — but the candidate filter in `hibernationCheck`
+  // excludes active/pinned/audible/discarded tabs upstream. The score's
+  // contract is "100 lower than the equivalent idle tab", so an active
+  // tab that does slip into a scored set ranks below the otherwise-
+  // identical idle one.
+  const idleWeek = hibernationScore(
+    { url: "https://example.com", lastAccessed: oneWeekAgo },
+    { ageWeight: 15, now: NOW }
+  );
+  for (const flag of ["active", "pinned", "audible", "discarded"]) {
+    const t = { url: "https://example.com", lastAccessed: oneWeekAgo, [flag]: true };
+    const flaggedScore = hibernationScore(t, { ageWeight: 15, now: NOW });
+    assertEqual(flaggedScore, idleWeek - 100,
+      "hibernationScore: " + flag + " tab is exactly 100 lower than idle equivalent");
+  }
+
+  const fresh = { url: "https://example.com", lastAccessed: oneHourAgo };
+  const old = { url: "https://example.com", lastAccessed: oneWeekAgo };
+  assert(
+    hibernationScore(old, { ageWeight: 15, now: NOW }) >
+      hibernationScore(fresh, { ageWeight: 15, now: NOW }),
+    "hibernationScore: older tab outranks newer tab"
+  );
+
+  const tabAt = { url: "https://github.com/foo", lastAccessed: oneHourAgo };
+  const baseline = hibernationScore(tabAt, { ageWeight: 15, now: NOW });
+  const withNeg = hibernationScore(tabAt, { ageWeight: 15, now: NOW, domainWeights: { "github.com": -50 } });
+  assertEqual(withNeg - baseline, -50, "hibernationScore: negative domain weight subtracts");
+  const withPos = hibernationScore(tabAt, { ageWeight: 15, now: NOW, domainWeights: { "github.com": 30 } });
+  assertEqual(withPos - baseline, 30, "hibernationScore: positive domain weight adds");
+
+  const subdomainTab = { url: "https://gist.github.com/foo", lastAccessed: oneHourAgo };
+  const subBaseline = hibernationScore(subdomainTab, { ageWeight: 15, now: NOW });
+  const subScore = hibernationScore(subdomainTab, {
+    ageWeight: 15, now: NOW, domainWeights: { "github.com": -50 }
+  });
+  assertEqual(subScore - subBaseline, -50, "hibernationScore: subdomain inherits parent-domain weight");
+  const exactScore = hibernationScore(subdomainTab, {
+    ageWeight: 15, now: NOW,
+    domainWeights: { "github.com": -50, "gist.github.com": -10 }
+  });
+  assertEqual(exactScore - subBaseline, -10, "hibernationScore: exact host preferred over parent fallback");
+
+  const lowW = hibernationScore({ url: "https://x.com", lastAccessed: oneWeekAgo }, { ageWeight: 5, now: NOW });
+  const highW = hibernationScore({ url: "https://x.com", lastAccessed: oneWeekAgo }, { ageWeight: 30, now: NOW });
+  assert(highW > lowW, "hibernationScore: higher ageWeight → higher score for same age");
+
+  const youngScore = hibernationScore({ url: "https://x.com", lastAccessed: fiveMinAgo }, { ageWeight: 15, now: NOW });
+  assert(youngScore >= 0 && youngScore < 10, "hibernationScore: 5-min-old tab scores low but non-negative");
+
+  // --- lookupDomainWeight ---------------------------------------------------
+
+  assertEqual(lookupDomainWeight({ url: "https://example.com" }, { "example.com": -25 }), -25,
+    "lookupDomainWeight: exact match");
+  assertEqual(lookupDomainWeight({ url: "chrome://settings" }, { "settings": -25 }), 0,
+    "lookupDomainWeight: chrome:// returns 0");
+  assertEqual(lookupDomainWeight({ url: "" }, { "x.com": 5 }), 0,
+    "lookupDomainWeight: empty URL returns 0");
+  assertEqual(lookupDomainWeight({ url: "https://a.b.example.com" }, { "example.com": -50 }), -50,
+    "lookupDomainWeight: deep subdomain inherits");
+  assertEqual(lookupDomainWeight({ url: "https://standalone.com" }, {}), 0,
+    "lookupDomainWeight: empty weights returns 0");
+  // TLD-alone is intentionally not honoured (avoids `com: -50` matching everything).
+  assertEqual(lookupDomainWeight({ url: "https://anything.com" }, { "com": -100 }), 0,
+    "lookupDomainWeight: TLD-alone weight does NOT match");
+
+  // --- determinePressureLevel -----------------------------------------------
+
+  assertEqual(determinePressureLevel(0.5), "low", "pressure level: 50% used → low");
+  assertEqual(determinePressureLevel(0.65), "medium", "pressure level: 65% → medium (60 default)");
+  assertEqual(determinePressureLevel(0.8), "high", "pressure level: 80% → high (75 default)");
+  assertEqual(determinePressureLevel(0.95), "critical", "pressure level: 95% → critical (90 default)");
+  assertEqual(
+    determinePressureLevel(0.5, { medium: 40, high: 70, critical: 90 }),
+    "medium",
+    "pressure level: 50% with medium=40 → medium"
+  );
+
+  // --- computeDiscardCount --------------------------------------------------
+
+  assertEqual(computeDiscardCount("low", 100), 0, "discardCount: low pressure → 0");
+  assertEqual(computeDiscardCount("medium", 5), 2, "discardCount: medium + 5 candidates → baseline 2");
+  assertEqual(computeDiscardCount("high", 5), 5, "discardCount: high + 5 candidates → baseline 5");
+  assertEqual(computeDiscardCount("critical", 5), 10, "discardCount: critical + 5 candidates → baseline 10");
+  assertEqual(computeDiscardCount("medium", 100), 5, "discardCount: medium + 100 → ceil(100×10%×0.5)=5");
+  assertEqual(computeDiscardCount("high", 100), 10, "discardCount: high + 100 → 100×10%×1=10");
+  assertEqual(computeDiscardCount("critical", 100), 20, "discardCount: critical + 100 → 100×10%×2=20");
+  assertEqual(computeDiscardCount("medium", 1000), 10, "discardCount: medium cap = 10");
+  assertEqual(computeDiscardCount("high", 1000), 25, "discardCount: high cap = 25");
+  assertEqual(computeDiscardCount("critical", 1000), 50, "discardCount: critical cap = 50");
+  assertEqual(computeDiscardCount("high", 100, { adaptivePercent: 20 }), 20,
+    "discardCount: 20% adaptive at high + 100 candidates");
+
+  // --- selectDiscardSet -----------------------------------------------------
+
+  // Stratified picking: round-robin across windows; within a window
+  // higher score goes first.
+  const candA = [
+    { id: 1, windowId: 10 }, { id: 2, windowId: 10 }, { id: 3, windowId: 10 },
+    { id: 4, windowId: 20 }
+  ];
+  const stratPicked = selectDiscardSet(candA, 3, function (t) { return t.id; }, { stratify: true });
+  const stratIds = stratPicked.map(function (p) { return p.tab.id; }).sort();
+  assertEqual(JSON.stringify(stratIds), "[2,3,4]",
+    "selectDiscardSet stratified: round-robin across windows");
+
+  const flatPicked = selectDiscardSet(candA, 3, function (t) { return t.id; }, { stratify: false });
+  assertEqual(JSON.stringify(flatPicked.map(function (p) { return p.tab.id; })), "[4,3,2]",
+    "selectDiscardSet flat: global score order");
+
+  assertEqual(selectDiscardSet(candA, 0, function () { return 1; }).length, 0,
+    "selectDiscardSet: count=0 → empty");
+  assertEqual(selectDiscardSet([], 5, function () { return 1; }).length, 0,
+    "selectDiscardSet: no candidates → empty");
+
+  const oneWindow = [
+    { id: 1, windowId: 10 }, { id: 5, windowId: 10 }, { id: 3, windowId: 10 }
+  ];
+  const onePick = selectDiscardSet(oneWindow, 2, function (t) { return t.id; }, { stratify: true });
+  assertEqual(JSON.stringify(onePick.map(function (p) { return p.tab.id; })), "[5,3]",
+    "selectDiscardSet: stratified with 1 window picks top scorers");
+})();
+
 /* ── A11y smoke checks ── */
 section("a11y smoke");
 

@@ -1,5 +1,11 @@
 /* Service worker — loads shared utilities then runs automation */
-try { importScripts("shared.js", "settings.js", "i18n.js", "achievements-data.js"); } catch (e) { console.error("importScripts failed", e); }
+if (typeof importScripts === "function") {
+  try {
+    importScripts("shared.js", "settings.js", "i18n.js", "achievements-data.js", "hibernate-policy.js");
+  } catch (e) {
+    console.error("importScripts failed", e);
+  }
+}
 
 const CLOSE_OLD_TABS_ALARM = "tabulaCloseOldTabs";
 const OLD_TABS_ALARM = "tabulaOldTabs";
