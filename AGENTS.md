@@ -28,6 +28,13 @@ These instructions ensure new work stays consistent, private, and stable.
 - Favicons must be local-only:
   - Use `icons/globe.svg` as fallback.
   - Never fetch `https://...` favicons or use remote URLs.
+  - Chrome's `_favicon` API **is** permitted: it serves favicons from
+    Chrome's local cache via `chrome-extension://<id>/_favicon/?pageUrl=…`,
+    which is `'self'` from CSP's perspective and makes no new network
+    requests. Use the `faviconUrlForTab(tab)` helper in `dashboard.js`
+    rather than reaching for `tab.favIconUrl` directly.
+  - Required manifest pieces (already in place): `"favicon"` permission
+    and a `web_accessible_resources` entry for `_favicon/*`.
 
 ## Automation safety
 - Any tabs created by the extension (sessions, snooze restore, batch actions) **must be suppressed**

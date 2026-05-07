@@ -91,15 +91,63 @@ function suppressAutoRules(tabIds) {
   chrome.runtime.sendMessage({ type: "tabs:suppress", tabIds: ids });
 }
 
+/** Strict CSP-aware predicate: only `data:` URIs and our own extension's
+ * URLs are loadable under `img-src 'self' data:`. Remote (http/https)
+ * favicons are blocked by Chrome before the request fires; previously the
+ * code accepted them and quietly produced "blocked by CSP" console spam. */
 function isSafeIconUrl(url) {
   if (!url) return false;
   return (
-    url.startsWith("https://") ||
-    url.startsWith("http://") ||
     url.startsWith("data:") ||
     url.startsWith("chrome-extension://") ||
     url.startsWith(EXTENSION_ORIGIN)
   );
+}
+
+/** Returns a CSP-safe URL for a tab's favicon, sourced from Chrome's
+ * already-cached favicon store (no new network requests, no remote URLs
+ * leak into the page). The returned URL looks like
+ * `chrome-extension://<id>/_favicon/?pageUrl=…&size=32` which is `'self'`
+ * under our img-src CSP. Requires `"favicon"` in `manifest.permissions`
+ * and an entry under `web_accessible_resources` for `_favicon/*`.
+ *
+ * If `tab` has no usable URL (e.g. chrome:// or empty), returns null so
+ * callers fall back to `icons/globe.svg`. */
+function faviconUrlForTab(tab, size = 32) {
+  if (!tab) return null;
+  // Direct chrome.runtime.getURL() URLs (rare; e.g. extension dashboards)
+  // and data: favicons are already CSP-safe — pass them through.
+  if (isSafeIconUrl(tab.favIconUrl)) return tab.favIconUrl;
+  const pageUrl = tab.url || tab.pendingUrl;
+  if (!pageUrl) return null;
+  // chrome:// and other internal pages don't have favicons in the cache.
+  if (!/^https?:/i.test(pageUrl)) return null;
+  const url = new URL(chrome.runtime.getURL("/_favicon/"));
+  url.searchParams.set("pageUrl", pageUrl);
+  url.searchParams.set("size", String(size));
+  return url.toString();
+}
+
+/** CSP-safe-URL guard for `setImageWithFallback`. Returns true if the URL
+ * is acceptable under our `img-src 'self' data:` policy, false (and logs
+ * loudly) otherwise. We log instead of throw so a bad URL degrades to a
+ * skip-and-fall-through rather than breaking the whole dashboard render.
+ *
+ * `new Error("…")` is intentional: it captures the call stack of whoever
+ * passed the offending URL, which is the bit you actually need to fix the
+ * regression. Without it the console.error names this file, not the
+ * caller, and you spend ten minutes finding the caller. */
+function assertCSPSafeImageURL(url, source) {
+  if (typeof url !== "string") return false;
+  if (/^https?:\/\//i.test(url)) {
+    console.error(
+      `[setImageWithFallback] Refused remote URL (CSP would block): ${url}`
+        + (source ? ` (source: ${source})` : ""),
+      new Error("offending URL passed by caller")
+    );
+    return false;
+  }
+  return true;
 }
 
 function setImageWithFallback(img, urls, sources) {
@@ -108,8 +156,10 @@ function setImageWithFallback(img, urls, sources) {
 
   urls.forEach((url, index) => {
     if (!url) return;
+    const source = sources[index] || "fallback";
+    if (!assertCSPSafeImageURL(url, source)) return;
     queue.push(url);
-    labels.push(sources[index] || "fallback");
+    labels.push(source);
   });
 
   let currentIndex = 0;
