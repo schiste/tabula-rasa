@@ -1247,8 +1247,72 @@ const aiTabSummariesToggle = document.getElementById("ai-tab-summaries");
 const aiLanguageDetectionToggle = document.getElementById("ai-language-detection");
 const aiClusteringToggle = document.getElementById("ai-clustering");
 const smartHibernateToggle = document.getElementById("smart-hibernate-enabled");
-const hibernateThresholdInput = document.getElementById("hibernate-threshold");
+const hibernateThresholdMediumInput = document.getElementById("hibernate-threshold-medium");
+const hibernateThresholdHighInput = document.getElementById("hibernate-threshold-high");
+const hibernateThresholdCriticalInput = document.getElementById("hibernate-threshold-critical");
 const hibernateMinAgeInput = document.getElementById("hibernate-min-age");
+const hibernateAgeWeightInput = document.getElementById("hibernate-age-weight");
+const hibernatePerWindowStratifyToggle = document.getElementById("hibernate-per-window-stratify");
+const hibernateAdaptivePercentInput = document.getElementById("hibernate-adaptive-percent");
+const hibernateDomainWeightsInput = document.getElementById("hibernate-domain-weights");
+const hibernateNotifyOnCycleToggle = document.getElementById("hibernate-notify-on-cycle");
+
+/**
+ * Parses the per-domain weights textarea. Two formats accepted per line:
+ *   - `domain.com offset`              → score offset only
+ *   - `domain.com offset ttl-hours`    → score offset + auto-close TTL
+ *
+ * Stored shape stays minimal: `number` when only an offset is set,
+ * `{ offset, ttlHours }` when both are. The background script branches on
+ * `typeof` so unaffected (offset-only) entries keep their tiny form.
+ *
+ * Trailing `h` on the TTL is permitted (`24h` and `24` both work) so the
+ * textarea round-trips human-friendly even after normalisation.
+ */
+function parseDomainWeights(text) {
+  const out = {};
+  if (typeof text !== "string") return out;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.replace(/#.*$/, "").trim();
+    if (!line) continue;
+    const tokens = line.split(/\s+/);
+    if (tokens.length < 2) continue;
+    const last = tokens[tokens.length - 1];
+    const ttlMatch = last.match(/^(-?\d+(?:\.\d+)?)h?$/i);
+    const secondLast = tokens.length >= 3 ? tokens[tokens.length - 2] : null;
+    const offsetMatch = secondLast ? secondLast.match(/^-?\d+(?:\.\d+)?$/) : null;
+    let offset, ttlHours, domainTokens;
+    if (offsetMatch && ttlMatch) {
+      offset = Number(secondLast);
+      ttlHours = Number(ttlMatch[1]);
+      domainTokens = tokens.slice(0, -2);
+    } else {
+      const justOffset = Number(last);
+      if (!Number.isFinite(justOffset)) continue;
+      offset = justOffset;
+      ttlHours = null;
+      domainTokens = tokens.slice(0, -1);
+    }
+    const domain = domainTokens.join(" ").toLowerCase();
+    if (!domain) continue;
+    out[domain] = (ttlHours != null && Number.isFinite(ttlHours) && ttlHours > 0)
+      ? { offset, ttlHours }
+      : offset;
+  }
+  return out;
+}
+
+/** Renders the stored object back to textarea lines, preserving optional TTL. */
+function stringifyDomainWeights(weights) {
+  if (!weights || typeof weights !== "object") return "";
+  return Object.entries(weights).map(([host, value]) => {
+    if (value && typeof value === "object" && Number.isFinite(value.offset)) {
+      const ttl = Number.isFinite(value.ttlHours) && value.ttlHours > 0 ? ` ${value.ttlHours}h` : "";
+      return `${host} ${value.offset}${ttl}`;
+    }
+    return `${host} ${value}`;
+  }).join("\n");
+}
 const predictivePreloadToggle = document.getElementById("predictive-preload-enabled");
 const preloadMinConfidenceInput = document.getElementById("preload-min-confidence");
 const preloadMaxUrlsInput = document.getElementById("preload-max-urls");
@@ -1274,8 +1338,15 @@ function applyAiSettings() {
   if (aiLanguageDetectionToggle) aiLanguageDetectionToggle.checked = settings.featureLanguageDetection;
   if (aiClusteringToggle) aiClusteringToggle.checked = settings.featureAiClustering;
   if (smartHibernateToggle) smartHibernateToggle.checked = settings.featureSmartHibernate;
-  if (hibernateThresholdInput) hibernateThresholdInput.value = String(settings.hibernateMemoryThreshold);
+  if (hibernateThresholdMediumInput) hibernateThresholdMediumInput.value = String(settings.hibernateMemoryThresholdMedium);
+  if (hibernateThresholdHighInput) hibernateThresholdHighInput.value = String(settings.hibernateMemoryThresholdHigh);
+  if (hibernateThresholdCriticalInput) hibernateThresholdCriticalInput.value = String(settings.hibernateMemoryThresholdCritical);
   if (hibernateMinAgeInput) hibernateMinAgeInput.value = String(settings.hibernateMinAgeMinutes);
+  if (hibernateAgeWeightInput) hibernateAgeWeightInput.value = String(settings.hibernateAgeWeight);
+  if (hibernatePerWindowStratifyToggle) hibernatePerWindowStratifyToggle.checked = settings.hibernatePerWindowStratify !== false;
+  if (hibernateAdaptivePercentInput) hibernateAdaptivePercentInput.value = String(settings.hibernateAdaptivePercent ?? 10);
+  if (hibernateDomainWeightsInput) hibernateDomainWeightsInput.value = stringifyDomainWeights(settings.hibernateDomainWeights);
+  if (hibernateNotifyOnCycleToggle) hibernateNotifyOnCycleToggle.checked = !!settings.hibernateNotifyOnCycle;
   if (predictivePreloadToggle) predictivePreloadToggle.checked = settings.featurePredictivePreload;
   if (preloadMinConfidenceInput) preloadMinConfidenceInput.value = String(settings.preloadMinConfidence);
   if (preloadMaxUrlsInput) preloadMaxUrlsInput.value = String(settings.preloadMaxUrls);
@@ -1320,8 +1391,21 @@ if (aiTabSummariesToggle) aiTabSummariesToggle.addEventListener("change", () => 
 if (aiLanguageDetectionToggle) aiLanguageDetectionToggle.addEventListener("change", () => updateSetting("featureLanguageDetection", aiLanguageDetectionToggle.checked));
 if (aiClusteringToggle) aiClusteringToggle.addEventListener("change", () => updateSetting("featureAiClustering", aiClusteringToggle.checked));
 if (smartHibernateToggle) smartHibernateToggle.addEventListener("change", () => updateSetting("featureSmartHibernate", smartHibernateToggle.checked));
-if (hibernateThresholdInput) hibernateThresholdInput.addEventListener("change", () => updateSetting("hibernateMemoryThreshold", Number(hibernateThresholdInput.value) || 80));
+if (hibernateThresholdMediumInput) hibernateThresholdMediumInput.addEventListener("change", () => updateSetting("hibernateMemoryThresholdMedium", Number(hibernateThresholdMediumInput.value) || 60));
+if (hibernateThresholdHighInput) hibernateThresholdHighInput.addEventListener("change", () => updateSetting("hibernateMemoryThresholdHigh", Number(hibernateThresholdHighInput.value) || 75));
+if (hibernateThresholdCriticalInput) hibernateThresholdCriticalInput.addEventListener("change", () => updateSetting("hibernateMemoryThresholdCritical", Number(hibernateThresholdCriticalInput.value) || 90));
 if (hibernateMinAgeInput) hibernateMinAgeInput.addEventListener("change", () => updateSetting("hibernateMinAgeMinutes", Number(hibernateMinAgeInput.value) || 30));
+if (hibernateAgeWeightInput) hibernateAgeWeightInput.addEventListener("change", () => updateSetting("hibernateAgeWeight", Number(hibernateAgeWeightInput.value) || 15));
+if (hibernatePerWindowStratifyToggle) hibernatePerWindowStratifyToggle.addEventListener("change", () => updateSetting("hibernatePerWindowStratify", hibernatePerWindowStratifyToggle.checked));
+if (hibernateAdaptivePercentInput) hibernateAdaptivePercentInput.addEventListener("change", () => updateSetting("hibernateAdaptivePercent", Math.max(0, Math.min(50, Number(hibernateAdaptivePercentInput.value) || 10))));
+if (hibernateDomainWeightsInput) hibernateDomainWeightsInput.addEventListener("change", () => {
+  // Save as parsed object; re-stringify so the textarea normalises (e.g.,
+  // strips comments and blank lines) on the user's next visit.
+  const parsed = parseDomainWeights(hibernateDomainWeightsInput.value);
+  updateSetting("hibernateDomainWeights", parsed);
+  hibernateDomainWeightsInput.value = stringifyDomainWeights(parsed);
+});
+if (hibernateNotifyOnCycleToggle) hibernateNotifyOnCycleToggle.addEventListener("change", () => updateSetting("hibernateNotifyOnCycle", hibernateNotifyOnCycleToggle.checked));
 if (predictivePreloadToggle) predictivePreloadToggle.addEventListener("change", () => updateSetting("featurePredictivePreload", predictivePreloadToggle.checked));
 if (preloadMinConfidenceInput) preloadMinConfidenceInput.addEventListener("change", () => updateSetting("preloadMinConfidence", Number(preloadMinConfidenceInput.value) || 5));
 if (preloadMaxUrlsInput) preloadMaxUrlsInput.addEventListener("change", () => updateSetting("preloadMaxUrls", Number(preloadMaxUrlsInput.value) || 3));

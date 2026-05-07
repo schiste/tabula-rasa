@@ -68,8 +68,38 @@ const SETTINGS_DEFAULTS = {
   /* ── Experiments ── */
   featureSplitView: false,
   featureSmartHibernate: false,
-  hibernateMemoryThreshold: 80,
+  // Three named thresholds (system memory used %) drive the mild→aggressive
+  // ramp. Defaults are deliberately aggressive: discarding starts kicking in
+  // at 60% used so we trim Chrome before the rest of the system feels pain.
+  // Crosses are evaluated in order; the highest threshold the system is at
+  // determines the level. Backwards-compat: `hibernateMemoryThreshold` is
+  // read by older builds and now ignored when the three new keys are set.
+  hibernateMemoryThresholdMedium: 60,
+  hibernateMemoryThresholdHigh: 75,
+  hibernateMemoryThresholdCritical: 90,
+  hibernateMemoryThreshold: 60,
   hibernateMinAgeMinutes: 30,
+  // Logarithmic age weight: contributes log2(ageHours+1)*weight to the
+  // hibernation score. Default 15 = aggressive. Lower (e.g., 5) keeps
+  // young tabs alive longer; higher accelerates old-tab eviction.
+  hibernateAgeWeight: 15,
+  // When true, discards are picked round-robin across windows so a
+  // research window with many candidates doesn't starve a work window
+  // and vice versa. Off → strict global score order.
+  hibernatePerWindowStratify: true,
+  // Adaptive count base: % of candidates to discard per cycle, multiplied
+  // by 0.5/1/2 at medium/high/critical pressure. With 100 candidates and
+  // critical pressure: ceil(100 × 10% × 2) = 20 (capped at 50).
+  hibernateAdaptivePercent: 10,
+  // Map of `hostname → score offset`. Negative keeps a domain alive longer
+  // (e.g., `github.com: -50`); positive accelerates eviction (`hn.com: 30`).
+  // Edited via the settings UI as one entry per line: `domain.com offset`.
+  hibernateDomainWeights: {},
+  // When true, fire a `chrome.notifications` toast each time a high or
+  // critical-pressure cycle actually frees tabs. Off by default — closes
+  // the silence-by-default vs. opt-in-feedback debate in favour of the
+  // user's stated preference.
+  hibernateNotifyOnCycle: false,
   preloadMinConfidence: 5,
   preloadMaxUrls: 3,
 

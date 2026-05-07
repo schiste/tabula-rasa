@@ -368,12 +368,44 @@
               <span data-i18n="label_smart_hibernate">Auto-discard under memory pressure</span>
             </label>
             <label class="field">
-              <span data-i18n="label_hibernate_threshold">Memory threshold (%)</span>
-              <input id="hibernate-threshold" type="number" min="50" max="95" step="5" value="80" />
+              <span data-i18n="label_hibernate_threshold_medium">Mild trigger (% memory used)</span>
+              <input id="hibernate-threshold-medium" type="number" min="40" max="95" step="5" value="60" />
+            </label>
+            <label class="field">
+              <span data-i18n="label_hibernate_threshold_high">High trigger (%)</span>
+              <input id="hibernate-threshold-high" type="number" min="50" max="95" step="5" value="75" />
+            </label>
+            <label class="field">
+              <span data-i18n="label_hibernate_threshold_critical">Critical trigger (%)</span>
+              <input id="hibernate-threshold-critical" type="number" min="60" max="99" step="1" value="90" />
             </label>
             <label class="field">
               <span data-i18n="label_hibernate_min_age">Min idle (minutes)</span>
               <input id="hibernate-min-age" type="number" min="5" max="120" step="5" value="30" />
+            </label>
+            <label class="field">
+              <span data-i18n="label_hibernate_age_weight">Age aggression (log weight)</span>
+              <input id="hibernate-age-weight" type="number" min="1" max="50" step="1" value="15" />
+            </label>
+            <label class="field toggle">
+              <input id="hibernate-per-window-stratify" type="checkbox" data-tooltip="Round-robin discards across windows so research-heavy windows don't starve work windows" data-tooltip-pos="bottom" />
+              <span data-i18n="label_hibernate_per_window_stratify">Per-window fair share</span>
+            </label>
+            <label class="field">
+              <span data-i18n="label_hibernate_adaptive_percent">Adaptive % of candidates</span>
+              <input id="hibernate-adaptive-percent" type="number" min="0" max="50" step="1" value="10" />
+            </label>
+          </div>
+          <div class="panel-row">
+            <label class="field" style="width:100%">
+              <span data-i18n="label_hibernate_domain_weights">Per-domain score offsets (one per line: <code>domain.com offset</code>; negative = keep alive)</span>
+              <textarea id="hibernate-domain-weights" rows="6" placeholder="github.com -50&#10;news.ycombinator.com 30" style="width:100%; font-family: ui-monospace, SFMono-Regular, monospace;"></textarea>
+            </label>
+          </div>
+          <div class="panel-row">
+            <label class="field toggle">
+              <input id="hibernate-notify-on-cycle" type="checkbox" data-tooltip="Show a Chrome notification when a high or critical pressure cycle discards tabs" data-tooltip-pos="bottom" />
+              <span data-i18n="label_hibernate_notify_on_cycle">Notify on hibernation cycle</span>
             </label>
           </div>
 

@@ -473,6 +473,11 @@ function getCloseOldTabsSettings() {
 
 async function runCloseOldTabs(ruleOverride) {
   const rule = ruleOverride || getCloseOldTabsSettings();
+  // The global rule is opt-in. Per-domain TTLs (from `hibernateDomainWeights`)
+  // run independently — they apply even when global close-old-tabs is off,
+  // because a user opting into a per-domain TTL is explicit consent for
+  // that domain alone.
+  await runPerDomainTtlCleanup();
   if (!rule.enabled) return;
 
   const cutoff = Date.now() - rule.days * 86400000;
@@ -501,6 +506,44 @@ async function runCloseOldTabs(ruleOverride) {
     });
   } catch (err) {
     log("closeOldTabs:error", err);
+  }
+}
+
+/**
+ * Per-domain TTL cleanup. Reads `hibernateDomainWeights` and looks for
+ * entries with `ttlHours > 0`. Tabs whose hostname matches (with parent
+ * fallback) and whose `lastAccessed` is older than the TTL get closed.
+ *
+ * Pinned, active, and audible tabs are exempt — same hard floor as the
+ * hibernation scorer. Runs once per `runCloseOldTabs` tick (daily).
+ */
+async function runPerDomainTtlCleanup() {
+  const weights = settingsCache.hibernateDomainWeights;
+  if (!weights || typeof weights !== "object") return;
+  const hasAnyTtl = Object.values(weights).some(v =>
+    v && typeof v === "object" && Number.isFinite(v.ttlHours) && v.ttlHours > 0);
+  if (!hasAnyTtl) return;
+
+  try {
+    const tabs = await tabsQuery({});
+    const ids = [];
+    const now = Date.now();
+    for (const tab of tabs) {
+      if (!tab || !tab.id) continue;
+      if (tab.active || tab.pinned || tab.audible) continue;
+      const ttlHours = lookupDomainTtlHours(tab, weights);
+      if (ttlHours == null) continue;
+      const last = tab.lastAccessed || 0;
+      if (now - last < ttlHours * 3600 * 1000) continue;
+      ids.push(tab.id);
+    }
+    if (!ids.length) return;
+    chrome.tabs.remove(ids, () => {
+      incrementAnalytics("perDomainTtlClosed", ids.length);
+      logActivity("perDomainTtl:close", { count: ids.length });
+    });
+  } catch (err) {
+    log("perDomainTtl:error", err);
   }
 }
 
@@ -1077,14 +1120,19 @@ async function discardTabs(tabIds) {
 const HIBERNATE_LOG_KEY = "tabulaHibernateLog";
 
 async function getMemoryPressure() {
+  // Read user-configurable thresholds; fall back to legacy single threshold
+  // for builds upgraded from before the multi-threshold split.
+  const legacy = settingsCache.hibernateMemoryThreshold;
+  const thresholds = {
+    medium: settingsCache.hibernateMemoryThresholdMedium ?? legacy ?? 60,
+    high: settingsCache.hibernateMemoryThresholdHigh ?? Math.min((legacy ?? 75) + 15, 95),
+    critical: settingsCache.hibernateMemoryThresholdCritical ?? 90
+  };
   try {
     if (chrome.system && chrome.system.memory) {
       const info = await new Promise(r => chrome.system.memory.getInfo(r));
       const usedRatio = 1 - (info.availableCapacity / info.capacity);
-      if (usedRatio > 0.9) return { level: "critical", used: usedRatio };
-      if (usedRatio > 0.8) return { level: "high", used: usedRatio };
-      if (usedRatio > 0.7) return { level: "medium", used: usedRatio };
-      return { level: "low", used: usedRatio };
+      return { level: determinePressureLevel(usedRatio, thresholds), used: usedRatio };
     }
   } catch {}
   const tabs = await tabsQuery({});
@@ -1093,25 +1141,26 @@ async function getMemoryPressure() {
   return { level: "low", used: null };
 }
 
-function hibernationScore(tab) {
-  let score = 0;
-  const age = Date.now() - (tab.lastAccessed || 0);
-  const ageHours = age / (1000 * 60 * 60);
-  score += Math.min(ageHours * 2, 50);
-  if (tab.groupId !== undefined && tab.groupId !== -1) score += 5;
-  if (tab.active) score -= 100;
-  if (tab.pinned) score -= 100;
-  if (tab.audible) score -= 100;
-  if (tab.discarded || tab.status === "unloaded") score -= 100;
-  return score;
+// Bind the pure `hibernationScore` from `hibernate-policy.js` against the
+// live `settingsCache`. Kept as a thin wrapper so callers in this file can
+// continue using a single-arg form.
+function scoreTabForHibernation(tab) {
+  return hibernationScore(tab, {
+    ageWeight: settingsCache.hibernateAgeWeight,
+    domainWeights: settingsCache.hibernateDomainWeights
+  });
 }
 
 async function hibernationCheck() {
+  // MV3 service worker can be terminated and respawned for the alarm tick
+  // with a stale (or default-empty) settings cache. Re-read first so the
+  // hibernation pass uses the user's current thresholds, not whatever was
+  // resident when the worker started.
+  await refreshSettingsCache();
   if (!settingsCache.featureSmartHibernate) return;
+
   const memInfo = await getMemoryPressure();
-  const threshold = (settingsCache.hibernateMemoryThreshold || 80) / 100;
-  if (memInfo.used !== null && memInfo.used < threshold) return;
-  if (memInfo.used === null && memInfo.level === "low") return;
+  if (memInfo.level === "low") return;
 
   const tabs = await tabsQuery({});
   const minAge = (settingsCache.hibernateMinAgeMinutes || 30) * 60 * 1000;
@@ -1121,27 +1170,74 @@ async function hibernationCheck() {
   );
   if (!candidates.length) return;
 
-  const scored = candidates.map(t => ({ tab: t, score: hibernationScore(t) }))
-    .sort((a, b) => b.score - a.score);
-  const count = memInfo.level === "critical" ? 10 : memInfo.level === "high" ? 5 : 2;
-  const toDiscard = scored.slice(0, count);
+  const totalCount = computeDiscardCount(memInfo.level, candidates.length, {
+    adaptivePercent: settingsCache.hibernateAdaptivePercent
+  });
+  if (totalCount <= 0) return;
 
-  const logEntries = [];
+  const stratify = settingsCache.hibernatePerWindowStratify !== false;
+  const toDiscard = selectDiscardSet(candidates, totalCount, scoreTabForHibernation, { stratify });
+
+  // Track attempts vs successes vs refusals. chrome.tabs.discard() silently
+  // rejects tabs that are protected by Chrome heuristics (favicon updating,
+  // notifications recent, WebSocket open, …); treating "I tried 5 and 3
+  // succeeded" as the same as "5 discarded" hides the protection rate from
+  // the user. Aggregate refusal reason strings so common blockers surface in
+  // the activity log.
+  const attempted = toDiscard.length;
+  const succeeded = [];
+  const refusalCounts = {};
   for (const { tab } of toDiscard) {
     try {
       await chrome.tabs.discard(tab.id);
-      logEntries.push({ tabId: tab.id, title: tab.title, url: tab.url, ts: Date.now(), reason: memInfo.level });
-    } catch {}
+      succeeded.push({ tabId: tab.id, title: tab.title, url: tab.url, ts: Date.now(), reason: memInfo.level });
+    } catch (err) {
+      const msg = String((err && err.message) || err).slice(0, 120);
+      refusalCounts[msg] = (refusalCounts[msg] || 0) + 1;
+    }
+  }
+  const refused = attempted - succeeded.length;
+
+  if (attempted > 0) {
+    incrementAnalytics("tabsHibernated", succeeded.length);
+    incrementAnalytics("tabsHibernateAttempted", attempted);
+    if (refused > 0) incrementAnalytics("tabsHibernateRefused", refused);
+    logActivity("hibernate:auto", {
+      attempted,
+      succeeded: succeeded.length,
+      refused,
+      refusals: refused ? refusalCounts : undefined,
+      reason: memInfo.level,
+      stratified: stratify
+    });
   }
 
-  if (logEntries.length) {
-    incrementAnalytics("tabsHibernated", logEntries.length);
-    logActivity("hibernate:auto", { count: logEntries.length, reason: memInfo.level });
+  if (succeeded.length) {
     const data = await chrome.storage.local.get({ [HIBERNATE_LOG_KEY]: [] });
     const log = data[HIBERNATE_LOG_KEY] || [];
-    log.push(...logEntries);
+    log.push(...succeeded);
     if (log.length > 100) log.splice(0, log.length - 100);
     await chrome.storage.local.set({ [HIBERNATE_LOG_KEY]: log });
+  }
+
+  // User-visible feedback when a critical/high cycle actually frees tabs.
+  // Gated on a setting because some users prefer the silent default; we
+  // skip "medium" because medium pressure is normal background activity
+  // and would notify several times per session.
+  if (succeeded.length && settingsCache.hibernateNotifyOnCycle &&
+      (memInfo.level === "critical" || memInfo.level === "high")) {
+    try {
+      chrome.notifications.create(`tabula-hibernate-${Date.now()}`, {
+        type: "basic",
+        iconUrl: chrome.runtime.getURL("icons/icon-128.png"),
+        title: "Tabula Rasa — memory relief",
+        message: `Discarded ${succeeded.length} idle tab${succeeded.length === 1 ? "" : "s"} (${memInfo.level} pressure)`,
+        silent: true
+      });
+    } catch (err) {
+      // Notifications API may not be available in all contexts; non-fatal.
+      console.debug("[hibernate] notification skipped:", err && err.message);
+    }
   }
 }
 

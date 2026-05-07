@@ -397,14 +397,14 @@ const FEATURE_REGISTRY = [
   {
     id: "smart-hibernate",
     name: "Smart Hibernate",
-    description: "Auto-discard inactive tabs when memory pressure exceeds a threshold.",
+    description: "Auto-discard inactive tabs across three configurable memory-pressure thresholds (mild/high/critical), with logarithmic age weighting, per-domain score offsets, per-window fair-share stratification, adaptive count scaling with candidate population, and a refusal-reason histogram in Analytics.",
     category: "Memory",
     status: "experimental",
     tags: ["hibernate", "memory", "performance"],
     settingsKey: "featureSmartHibernate",
     toggleable: true,
     tier: "cutting-edge",
-    ui: ["settings.html"]
+    ui: ["settings.html", "analytics.html"]
   },
   {
     id: "ai-naming",
@@ -696,6 +696,70 @@ const SETTINGS_DOCS = [
     type: "enum",
     defaultValue: "24h",
     category: "Appearance"
+  },
+  {
+    key: "hibernateMemoryThresholdMedium",
+    label: "Hibernate trigger — mild",
+    description: "System memory used % at which Smart Hibernate begins discarding a few idle tabs per cycle. Lower values trim Chrome earlier, before the rest of the system feels pressure.",
+    type: "number",
+    defaultValue: 60,
+    category: "Memory"
+  },
+  {
+    key: "hibernateMemoryThresholdHigh",
+    label: "Hibernate trigger — high",
+    description: "Memory used % at which Smart Hibernate increases discard count per cycle.",
+    type: "number",
+    defaultValue: 75,
+    category: "Memory"
+  },
+  {
+    key: "hibernateMemoryThresholdCritical",
+    label: "Hibernate trigger — critical",
+    description: "Memory used % at which Smart Hibernate discards aggressively (up to 10 tabs per cycle).",
+    type: "number",
+    defaultValue: 90,
+    category: "Memory"
+  },
+  {
+    key: "hibernateAgeWeight",
+    label: "Hibernate age aggression",
+    description: "Weight applied to logarithmic tab age in the hibernation score. Higher values prioritise old tabs more strongly when picking what to discard.",
+    type: "number",
+    defaultValue: 15,
+    category: "Memory"
+  },
+  {
+    key: "hibernatePerWindowStratify",
+    label: "Hibernate per-window fair share",
+    description: "When enabled, discards are picked round-robin across windows so a research-heavy window cannot starve a work-heavy window.",
+    type: "boolean",
+    defaultValue: true,
+    category: "Memory"
+  },
+  {
+    key: "hibernateAdaptivePercent",
+    label: "Hibernate adaptive percent",
+    description: "Per-cycle discard count is scaled with the candidate population: ceil(candidates × this% × levelMultiplier), where levelMultiplier is 0.5 / 1 / 2 at medium / high / critical pressure. Floors at the per-level baseline (2 / 5 / 10) and caps at (10 / 25 / 50).",
+    type: "number",
+    defaultValue: 10,
+    category: "Memory"
+  },
+  {
+    key: "hibernateDomainWeights",
+    label: "Hibernate per-domain weights",
+    description: "Object mapping `hostname → score offset`. Negative values keep domains alive longer; positive values accelerate eviction. Edited as one entry per line in the Settings UI.",
+    type: "object",
+    defaultValue: {},
+    category: "Memory"
+  },
+  {
+    key: "hibernateNotifyOnCycle",
+    label: "Notify on hibernation cycle",
+    description: "Show a Chrome notification each time a high or critical-pressure hibernation cycle frees tabs. Off by default; turn on if you want explicit feedback that Smart Hibernate is doing its job.",
+    type: "boolean",
+    defaultValue: false,
+    category: "Memory"
   }
 ];
 
