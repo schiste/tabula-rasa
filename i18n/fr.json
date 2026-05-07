@@ -479,6 +479,11 @@
   "analytics_counter_domainBudgetClosed": "Onglets fermés par budget de domaine",
   "analytics_counter_tabsDiscarded": "Onglets déchargés",
   "analytics_counter_tabsHibernated": "Onglets hibernés",
+  "analytics_counter_tabsHibernateAttempted": "Tentatives d'hibernation",
+  "analytics_counter_tabsHibernateRefused": "Hibernation refusée (Chrome a bloqué)",
+  "analytics_hibernate": "Activité d'hibernation",
+  "analytics_hibernate_refusals": "Principales raisons de refus",
+  "analytics_hibernate_recent": "Cycles récents",
 
   "day_sun": "Dim",
   "day_mon": "Lun",

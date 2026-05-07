@@ -466,6 +466,11 @@
   "analytics_counter_domainBudgetClosed": "Tabs closed by domain budget",
   "analytics_counter_tabsDiscarded": "Tabs discarded",
   "analytics_counter_tabsHibernated": "Tabs hibernated",
+  "analytics_counter_tabsHibernateAttempted": "Hibernation attempts",
+  "analytics_counter_tabsHibernateRefused": "Hibernation refused (Chrome blocked)",
+  "analytics_hibernate": "Hibernation activity",
+  "analytics_hibernate_refusals": "Top refusal reasons",
+  "analytics_hibernate_recent": "Recent cycles",
 
   "day_sun": "Sun",
   "day_mon": "Mon",

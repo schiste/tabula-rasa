@@ -25,7 +25,9 @@ const COUNTER_LABELS = {
   snoozeRestored: "analytics_counter_snoozeRestored",
   domainBudgetClosed: "analytics_counter_domainBudgetClosed",
   tabsDiscarded: "analytics_counter_tabsDiscarded",
-  tabsHibernated: "analytics_counter_tabsHibernated"
+  tabsHibernated: "analytics_counter_tabsHibernated",
+  tabsHibernateAttempted: "analytics_counter_tabsHibernateAttempted",
+  tabsHibernateRefused: "analytics_counter_tabsHibernateRefused"
 };
 
 let statusTimer = null;
@@ -489,12 +491,165 @@ if (rangeSelect) {
   });
 }
 
+/* ── Hibernation activity panel ──
+   Reads recent `hibernate:auto` events from the activity log and renders:
+   - Summary tile: 24h attempted / succeeded / refused.
+   - Refusal-reason histogram: top reason strings ranked by count over the
+     last 100 events (capped to keep the storage payload bounded).
+   - Recent cycles list: timestamp + level + counts per cycle.
+   Source-of-truth is the activity log (one entry per cycle with the full
+   breakdown) rather than the analytics counters, so we get the per-event
+   refusal-reason map that the counters can't represent.
+
+   All cell content goes through `textContent` (never innerHTML) because
+   refusal-reason strings come from `chrome.tabs.discard()` errors and
+   should be treated as untrusted user-visible data. */
+
+const hibernateSummaryEl = document.getElementById("hibernate-summary");
+const hibernateRefusalsEl = document.getElementById("hibernate-refusals");
+const hibernateRecentEl = document.getElementById("hibernate-recent");
+
+function makeStatTile(label, value, hint) {
+  const el = document.createElement("div");
+  el.className = "stat-tile";
+  const labelEl = document.createElement("div");
+  labelEl.className = "stat-label";
+  labelEl.textContent = label;
+  const valueEl = document.createElement("div");
+  valueEl.className = "stat-value";
+  valueEl.textContent = value;
+  el.appendChild(labelEl);
+  el.appendChild(valueEl);
+  if (hint) {
+    const hintEl = document.createElement("div");
+    hintEl.className = "stat-hint";
+    hintEl.textContent = hint;
+    el.appendChild(hintEl);
+  }
+  return el;
+}
+
+function clearChildren(node) {
+  while (node && node.firstChild) node.removeChild(node.firstChild);
+}
+
+async function renderHibernatePanel() {
+  if (!hibernateSummaryEl) return;
+  const res = await chrome.runtime.sendMessage({ type: "activityLog:list" });
+  const log = (res && res.ok && Array.isArray(res.log)) ? res.log : [];
+  const events = log.filter(e => e && e.action === "hibernate:auto");
+
+  const since24h = Date.now() - 24 * 60 * 60 * 1000;
+  let attempted24h = 0;
+  let succeeded24h = 0;
+  let refused24h = 0;
+  const refusalCounts = new Map();
+  for (const ev of events) {
+    const d = ev.details || {};
+    if ((ev.timestamp || 0) >= since24h) {
+      attempted24h += d.attempted || 0;
+      succeeded24h += d.succeeded || 0;
+      refused24h += d.refused || 0;
+    }
+    if (d.refusals && typeof d.refusals === "object") {
+      for (const [reason, count] of Object.entries(d.refusals)) {
+        refusalCounts.set(reason, (refusalCounts.get(reason) || 0) + count);
+      }
+    }
+  }
+
+  // Summary tiles
+  clearChildren(hibernateSummaryEl);
+  hibernateSummaryEl.appendChild(makeStatTile("Attempted (24h)", formatNumber(attempted24h)));
+  hibernateSummaryEl.appendChild(makeStatTile("Discarded (24h)", formatNumber(succeeded24h)));
+  hibernateSummaryEl.appendChild(makeStatTile(
+    "Refused (24h)",
+    formatNumber(refused24h),
+    attempted24h > 0 ? `${Math.round((refused24h / attempted24h) * 100)}% refusal` : ""
+  ));
+
+  // Refusal histogram
+  clearChildren(hibernateRefusalsEl);
+  const sorted = [...refusalCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
+  if (!sorted.length) {
+    const empty = document.createElement("div");
+    empty.className = "panel-empty";
+    empty.textContent = "No refusals recorded — every attempted discard succeeded.";
+    hibernateRefusalsEl.appendChild(empty);
+  } else {
+    const maxCount = sorted[0][1];
+    for (const [reason, count] of sorted) {
+      const row = document.createElement("div");
+      row.className = "panel-list-row";
+
+      const labelEl = document.createElement("div");
+      labelEl.className = "panel-list-label";
+      labelEl.style.fontFamily = "ui-monospace, SFMono-Regular, monospace";
+      labelEl.style.fontSize = "0.85em";
+      labelEl.textContent = reason || "(unknown)";
+
+      const barEl = document.createElement("div");
+      barEl.className = "panel-list-bar";
+      const pct = Math.max(2, Math.round((count / maxCount) * 100));
+      barEl.style.background = `linear-gradient(to right, var(--color-accent, #4a90e2) ${pct}%, transparent ${pct}%)`;
+      barEl.style.height = "4px";
+      barEl.style.flex = "1";
+      barEl.style.minWidth = "80px";
+      barEl.style.borderRadius = "2px";
+
+      const valueEl = document.createElement("div");
+      valueEl.className = "panel-list-value";
+      valueEl.textContent = formatNumber(count);
+
+      row.appendChild(labelEl);
+      row.appendChild(barEl);
+      row.appendChild(valueEl);
+      hibernateRefusalsEl.appendChild(row);
+    }
+  }
+
+  // Recent cycles (last 10)
+  clearChildren(hibernateRecentEl);
+  const recent = events.slice(-10).reverse();
+  if (!recent.length) {
+    const empty = document.createElement("div");
+    empty.className = "panel-empty";
+    empty.textContent = "No hibernation cycles yet — enable Smart Hibernate in Settings.";
+    hibernateRecentEl.appendChild(empty);
+  } else {
+    for (const ev of recent) {
+      const d = ev.details || {};
+      const ts = ev.timestamp ? new Date(ev.timestamp).toLocaleTimeString() : "-";
+      const row = document.createElement("div");
+      row.className = "panel-list-row";
+
+      const tsEl = document.createElement("div");
+      tsEl.className = "panel-list-label";
+      tsEl.textContent = ts;
+
+      const levelEl = document.createElement("div");
+      levelEl.className = "panel-list-meta";
+      levelEl.textContent = `level: ${d.reason || "-"}`;
+
+      const countsEl = document.createElement("div");
+      countsEl.className = "panel-list-meta";
+      countsEl.textContent = `attempted ${formatNumber(d.attempted || 0)} / succeeded ${formatNumber(d.succeeded || 0)} / refused ${formatNumber(d.refused || 0)}`;
+
+      row.appendChild(tsEl);
+      row.appendChild(levelEl);
+      row.appendChild(countsEl);
+      hibernateRecentEl.appendChild(row);
+    }
+  }
+}
+
 async function init() {
   await initI18n();
   await loadRangePreference();
   await loadLive();
   await renderCounters();
   await loadHistory();
+  await renderHibernatePanel();
 }
 
 init();
