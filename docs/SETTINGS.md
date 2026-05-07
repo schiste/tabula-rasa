@@ -145,6 +145,41 @@ Generated from `feature-registry.js`.
   - Default: false
   - Include pinned tabs in manual duplicate scans.
 
+## Memory
+
+- **Hibernate trigger — mild** (`hibernateMemoryThresholdMedium`)
+  - Type: number
+  - Default: 60
+  - System memory used % at which Smart Hibernate begins discarding a few idle tabs per cycle. Lower values trim Chrome earlier, before the rest of the system feels pressure.
+- **Hibernate trigger — high** (`hibernateMemoryThresholdHigh`)
+  - Type: number
+  - Default: 75
+  - Memory used % at which Smart Hibernate increases discard count per cycle.
+- **Hibernate trigger — critical** (`hibernateMemoryThresholdCritical`)
+  - Type: number
+  - Default: 90
+  - Memory used % at which Smart Hibernate discards aggressively (up to 10 tabs per cycle).
+- **Hibernate age aggression** (`hibernateAgeWeight`)
+  - Type: number
+  - Default: 15
+  - Weight applied to logarithmic tab age in the hibernation score. Higher values prioritise old tabs more strongly when picking what to discard.
+- **Hibernate per-window fair share** (`hibernatePerWindowStratify`)
+  - Type: boolean
+  - Default: true
+  - When enabled, discards are picked round-robin across windows so a research-heavy window cannot starve a work-heavy window.
+- **Hibernate adaptive percent** (`hibernateAdaptivePercent`)
+  - Type: number
+  - Default: 10
+  - Per-cycle discard count is scaled with the candidate population: ceil(candidates × this% × levelMultiplier), where levelMultiplier is 0.5 / 1 / 2 at medium / high / critical pressure. Floors at the per-level baseline (2 / 5 / 10) and caps at (10 / 25 / 50).
+- **Hibernate per-domain weights** (`hibernateDomainWeights`)
+  - Type: object
+  - Default: {}
+  - Object mapping `hostname → score offset`. Negative values keep domains alive longer; positive values accelerate eviction. Edited as one entry per line in the Settings UI.
+- **Notify on hibernation cycle** (`hibernateNotifyOnCycle`)
+  - Type: boolean
+  - Default: false
+  - Show a Chrome notification each time a high or critical-pressure hibernation cycle frees tabs. Off by default; turn on if you want explicit feedback that Smart Hibernate is doing its job.
+
 ## Sessions
 
 - **Snooze duration** (`snoozeDefaultHours`)

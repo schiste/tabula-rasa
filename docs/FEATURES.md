@@ -49,6 +49,10 @@ Generated from `feature-registry.js`.
   - Settings: duplicatesIncludePinned, duplicatesMatchMode
   - UI: settings.html
   - Tags: duplicates, manual
+- **Close localhost / IP tabs** (close-localhost-and-ip) — One-click cleanup that closes every tab whose hostname is `localhost`, an IP literal (IPv4 or IPv6), or ends in `.local` (mDNS). Pinned tabs are always preserved. Useful after a long dev / debugging session. Reachable from both the dashboard and the toolbar popup.
+  - Status: stable
+  - UI: dashboard.html, popup.html
+  - Tags: dev, cleanup, localhost
 
 ## Core
 
@@ -115,9 +119,9 @@ Generated from `feature-registry.js`.
   - Status: stable
   - UI: dashboard.html
   - Tags: discard, memory, performance
-- **Smart Hibernate** (smart-hibernate) — Auto-discard inactive tabs when memory pressure exceeds a threshold.
+- **Smart Hibernate** (smart-hibernate) — Auto-discard inactive tabs across three configurable memory-pressure thresholds (mild/high/critical), with logarithmic age weighting, per-domain score offsets, per-window fair-share stratification, adaptive count scaling with candidate population, and a refusal-reason histogram in Analytics.
   - Status: experimental
-  - UI: settings.html
+  - UI: settings.html, analytics.html
   - Tags: hibernate, memory, performance
 
 ## Navigation
@@ -127,6 +131,17 @@ Generated from `feature-registry.js`.
   - Settings: filterPinned, filterAgeDays, groupSelection
   - UI: dashboard.html
   - Tags: search, filters, pinned
+- **Dashboard search (⌘K / Ctrl+K)** (dashboard-search) — Plain-text fuzzy search across every open tab's title, URL, and group name. Tokens are AND-matched (every typed word must appear somewhere); arrow keys navigate, Enter activates the focused tab. No AI, no network — pure local filtering.
+  - Status: stable
+  - UI: dashboard.html
+  - Tags: search, navigation, keyboard
+
+## Organisation
+
+- **Tab tags & notes** (tab-tags-and-notes) — Per-URL tags and free-form notes on every tab in the dashboard. Tags appear as inline chips (click to filter, × to remove); notes open a sticky-note style textarea below the row. Saved per-URL (not per-tab-id), so re-opening the same page from history restores annotations. Tags also surface in a toolbar filter strip with usage counts.
+  - Status: stable
+  - UI: dashboard.html
+  - Tags: tags, notes, annotations
 
 ## Organization
 
@@ -199,4 +214,15 @@ Generated from `feature-registry.js`.
 - **Window Profiles** (window-profiles) — Save and restore window positions and sizes.
   - Status: experimental
   - Tags: window, profile, layout
+
+## Storage
+
+- **Settings export / import** (settings-backup) — Export every Tabula Rasa setting (and stored data) as JSON to the clipboard, or import a previously-exported snapshot. Useful for moving config between profiles or sharing tuned domain weights with a teammate.
+  - Status: stable
+  - UI: settings.html
+  - Tags: backup, config, portability
+- **Cross-device settings sync** (settings-cross-device-sync) — Portable settings (feature toggles, hibernation tuning, language, theme, view mode, domain budgets, domain weights) roam through chrome.storage.sync to every Chrome profile signed into the same Google account. Local-only state — closed-tab history, snoozes, sessions, analytics — stays on the device. Conflicts use Chrome's last-write-wins.
+  - Status: stable
+  - UI: settings.html
+  - Tags: sync, portability, preferences
 
