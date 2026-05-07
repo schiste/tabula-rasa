@@ -331,6 +331,48 @@ section("hibernation policy");
   const onePick = selectDiscardSet(oneWindow, 2, function (t) { return t.id; }, { stratify: true });
   assertEqual(JSON.stringify(onePick.map(function (p) { return p.tab.id; })), "[5,3]",
     "selectDiscardSet: stratified with 1 window picks top scorers");
+
+  // --- tab-annotations ------------------------------------------------------
+  // URL canonicalisation: host folds, hash drops, but path case is preserved
+  // and root "/" stays. Subpath trailing slash is the one we strip — servers
+  // that 301 between "/foo" and "/foo/" should produce one annotation key.
+  assertEqual(normaliseAnnotationKey("https://Example.COM/Foo/#anchor"),
+    "https://example.com/Foo",
+    "normaliseAnnotationKey: host lowercased, hash dropped, path case kept, trailing / stripped");
+  assertEqual(normaliseAnnotationKey("https://example.com/"),
+    "https://example.com/",
+    "normaliseAnnotationKey: root trailing slash kept");
+  assertEqual(normaliseAnnotationKey(""), "",
+    "normaliseAnnotationKey: empty input → empty key");
+  assertEqual(normaliseAnnotationKey("not a url"), "",
+    "normaliseAnnotationKey: unparseable → empty key");
+
+  // Tag list sanitisation: dedupe (case-insensitive), trim, collapse spaces.
+  const tagged = setTagsFor("https://github.com/x", ["Work", "  WORK ", "todo"], {});
+  assertEqual(JSON.stringify(tagged["https://github.com/x"]), "[\"todo\",\"work\"]",
+    "setTagsFor: dedupe + lowercase + sort");
+  // Empty tag list deletes the key (we don't accumulate empty arrays).
+  const cleared = setTagsFor("https://github.com/x", [], tagged);
+  assert(!("https://github.com/x" in cleared), "setTagsFor: empty list deletes entry");
+
+  // Notes: trim, empty deletes, 4 KB cap.
+  const noted = setNoteFor("https://x.com/", "  hi  ", {});
+  assertEqual(noted["https://x.com/"], "hi", "setNoteFor: trims whitespace");
+  const big = setNoteFor("https://x.com/", "z".repeat(8000), {});
+  assertEqual(big["https://x.com/"].length, 4096, "setNoteFor: caps at 4096 chars");
+
+  // Tag index: sorted by descending count, then alphabetical.
+  const idx = buildTagIndex({ a: ["x", "y"], b: ["x"], c: ["z"] });
+  assertEqual(idx[0].tag, "x", "buildTagIndex: most-used tag first");
+  assertEqual(idx[0].count, 2, "buildTagIndex: count is correct");
+
+  // Filter: empty filter matches everything (cheap short-circuit).
+  assertEqual(tabMatchesTagFilter("https://github.com/x", tagged, []), true,
+    "tabMatchesTagFilter: empty filter matches all");
+  assertEqual(tabMatchesTagFilter("https://github.com/x", tagged, ["work"]), true,
+    "tabMatchesTagFilter: tag match");
+  assertEqual(tabMatchesTagFilter("https://github.com/x", tagged, ["other"]), false,
+    "tabMatchesTagFilter: tag mismatch");
 })();
 
 /* ── A11y smoke checks ── */

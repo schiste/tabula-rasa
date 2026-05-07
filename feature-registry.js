@@ -395,6 +395,39 @@ const FEATURE_REGISTRY = [
     ui: ["dashboard.html"]
   },
   {
+    id: "close-localhost-and-ip",
+    name: "Close localhost / IP tabs",
+    description: "One-click cleanup that closes every tab whose hostname is `localhost`, an IP literal (IPv4 or IPv6), or ends in `.local` (mDNS). Pinned tabs are always preserved. Useful after a long dev / debugging session. Reachable from both the dashboard and the toolbar popup.",
+    category: "Cleanup",
+    status: "stable",
+    tags: ["dev", "cleanup", "localhost"],
+    toggleable: false,
+    tier: "core",
+    ui: ["dashboard.html", "popup.html"]
+  },
+  {
+    id: "dashboard-search",
+    name: "Dashboard search (⌘K / Ctrl+K)",
+    description: "Plain-text fuzzy search across every open tab's title, URL, and group name. Tokens are AND-matched (every typed word must appear somewhere); arrow keys navigate, Enter activates the focused tab. No AI, no network — pure local filtering.",
+    category: "Navigation",
+    status: "stable",
+    tags: ["search", "navigation", "keyboard"],
+    toggleable: false,
+    tier: "core",
+    ui: ["dashboard.html"]
+  },
+  {
+    id: "tab-tags-and-notes",
+    name: "Tab tags & notes",
+    description: "Per-URL tags and free-form notes on every tab in the dashboard. Tags appear as inline chips (click to filter, × to remove); notes open a sticky-note style textarea below the row. Saved per-URL (not per-tab-id), so re-opening the same page from history restores annotations. Tags also surface in a toolbar filter strip with usage counts.",
+    category: "Organisation",
+    status: "stable",
+    tags: ["tags", "notes", "annotations"],
+    toggleable: false,
+    tier: "core",
+    ui: ["dashboard.html"]
+  },
+  {
     id: "smart-hibernate",
     name: "Smart Hibernate",
     description: "Auto-discard inactive tabs across three configurable memory-pressure thresholds (mild/high/critical), with logarithmic age weighting, per-domain score offsets, per-window fair-share stratification, adaptive count scaling with candidate population, and a refusal-reason histogram in Analytics.",

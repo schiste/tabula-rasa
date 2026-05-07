@@ -96,6 +96,11 @@
             </select>
           </label>
           <div id="active-filters" class="filter-chips" data-ui="active-filters"></div>
+          <div id="tag-filter-row" class="tag-filter-row" hidden>
+            <span class="toolbar-label" data-i18n="toolbar_tags">Tags</span>
+            <div id="tag-filter-chips" class="tag-filter-chips" role="group" aria-label="Tag filters"></div>
+            <button id="tag-filter-clear" class="tag-filter-clear" type="button" hidden data-i18n="btn_clear_tag_filter">Clear</button>
+          </div>
         </div>
       </div>
     </section>
@@ -103,6 +108,13 @@
     <div class="collapse-all-bar">
       <button id="collapse-all" class="collapse-all-btn" data-i18n="btn_collapse_all">Collapse all</button>
       <button id="expand-all" class="collapse-all-btn" data-i18n="btn_expand_all">Expand all</button>
+      <button id="close-localhost" class="collapse-all-btn" data-i18n="btn_close_localhost" data-tooltip="Close every tab pointing at localhost, an IP literal, or *.local — fast cleanup after dev sessions" data-tooltip-pos="bottom">Close localhost / IP tabs</button>
+    </div>
+
+    <div id="dashboard-search-shell" class="dashboard-search-shell" hidden role="dialog" aria-modal="true" aria-labelledby="dashboard-search-label">
+      <label id="dashboard-search-label" for="dashboard-search" class="visually-hidden" data-i18n="dashboard_search_label">Search open tabs</label>
+      <input id="dashboard-search" type="search" placeholder="⌘K — search title, url, or domain…" autocomplete="off" spellcheck="false" data-i18n-placeholder="dashboard_search_placeholder" aria-controls="dashboard-search-results" aria-autocomplete="list" />
+      <div id="dashboard-search-results" class="dashboard-search-results" role="listbox" aria-label="Search results"></div>
     </div>
 
     <div id="bulk-bar" class="bulk-bar" hidden>
@@ -155,6 +167,7 @@
     <script src="settings.js"></script>
     <script src="i18n.js"></script>
     <script src="shared.js"></script>
+    <script src="tab-annotations.js"></script>
     <script src="dashboard.js"></script>
   </body>
 </html>

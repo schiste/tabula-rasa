@@ -36,6 +36,42 @@ let refreshTimer = null;
 let settings = { ...SETTINGS_DEFAULTS };
 let openGroupMenu = null;
 let openGroupMenuAnchor = null;
+// Per-URL annotation maps loaded once at startup, persisted on every
+// edit. Same shape as `chrome.storage.local`'s `tabulaTags` /
+// `tabulaNotes` keys (see `tab-annotations.js`). The UI reads these
+// synchronously while rendering rows, so they MUST be filled before
+// the first call to `loadData()`.
+let tabTagsMap = {};
+let tabNotesMap = {};
+// Active tag-filter set (toolbar chip selection). Empty = no filter.
+let activeTagFilter = [];
+
+async function loadTabAnnotations() {
+  return new Promise((resolve) => {
+    if (!chrome.storage || !chrome.storage.local) { resolve(); return; }
+    const keys = (typeof TAB_ANNOTATIONS_KEYS !== "undefined")
+      ? TAB_ANNOTATIONS_KEYS
+      : { tags: "tabulaTags", notes: "tabulaNotes" };
+    chrome.storage.local.get([keys.tags, keys.notes], (data) => {
+      tabTagsMap = (data && data[keys.tags] && typeof data[keys.tags] === "object") ? data[keys.tags] : {};
+      tabNotesMap = (data && data[keys.notes] && typeof data[keys.notes] === "object") ? data[keys.notes] : {};
+      resolve();
+    });
+  });
+}
+
+/** Persist current tabTagsMap. Best-effort; failures only log. */
+function persistTabTags() {
+  if (!chrome.storage || !chrome.storage.local) return;
+  const key = (typeof TAB_ANNOTATIONS_KEYS !== "undefined") ? TAB_ANNOTATIONS_KEYS.tags : "tabulaTags";
+  chrome.storage.local.set({ [key]: tabTagsMap });
+}
+
+function persistTabNotes() {
+  if (!chrome.storage || !chrome.storage.local) return;
+  const key = (typeof TAB_ANNOTATIONS_KEYS !== "undefined") ? TAB_ANNOTATIONS_KEYS.notes : "tabulaNotes";
+  chrome.storage.local.set({ [key]: tabNotesMap });
+}
 
 const bucketList = document.getElementById("bucket-list");
 const scopeSelect = document.getElementById("scope-select");
@@ -690,6 +726,17 @@ function matchesSearch(tab, searchTerm) {
   return title.includes(searchTerm) || url.includes(searchTerm);
 }
 
+/**
+ * Tag-filter membership. Empty `activeTagFilter` short-circuits to true
+ * so we don't pay the per-tab `getTagsFor` lookup when no filter is on.
+ */
+function passesTagFilter(tab) {
+  if (!Array.isArray(activeTagFilter) || activeTagFilter.length === 0) return true;
+  if (typeof tabMatchesTagFilter !== "function") return true;
+  const url = tab.url || tab.pendingUrl || "";
+  return tabMatchesTagFilter(url, tabTagsMap, activeTagFilter);
+}
+
 function truncateText(text, maxLength) {
   if (!text) return "";
   if (text.length <= maxLength) return text;
@@ -845,7 +892,7 @@ function renderTabList(tabs, sortMode, useSortMode) {
     titleTextEl.textContent = tab.title || t("untitled");
     titleEl.dataset.ui = "tab-title";
 
-    const safeTabIcon = isSafeIconUrl(tab.favIconUrl) ? tab.favIconUrl : null;
+    const safeTabIcon = faviconUrlForTab(tab);
     const faviconUrls = safeTabIcon ? [safeTabIcon, FALLBACK_GLOBE_URL] : [FALLBACK_GLOBE_URL];
     const faviconSources = safeTabIcon ? ["tab", "fallback"] : ["fallback"];
     faviconEl.referrerPolicy = "no-referrer";
@@ -868,7 +915,36 @@ function renderTabList(tabs, sortMode, useSortMode) {
 
     metaLine.appendChild(dateSpan);
     metaLine.appendChild(urlSpan);
+
+    // Lifecycle state badge — cheap stand-in for per-tab memory (Chrome's
+    // `chrome.processes` API requires the dev-channel-only `processes`
+    // permission, which the stable channel rejects at manifest install).
+    // Discarded/unloaded tabs cost ≈0 RAM; active loaded tabs cost real
+    // memory. Showing the state lets the user pick discard candidates
+    // without the restricted API.
+    const stateSpan = document.createElement("span");
+    stateSpan.className = "tab-state-badge";
+    if (tab.discarded || tab.status === "unloaded") {
+      stateSpan.dataset.state = "discarded";
+      stateSpan.textContent = "discarded";
+      stateSpan.title = "Renderer terminated; reloads on click. Costs ~0 RAM.";
+    } else if (tab.status === "loading") {
+      stateSpan.dataset.state = "loading";
+      stateSpan.textContent = "loading";
+      stateSpan.title = "Tab is currently loading.";
+    } else if (tab.audible) {
+      stateSpan.dataset.state = "audible";
+      stateSpan.textContent = "audible";
+      stateSpan.title = "Tab is playing audio (hibernation skips audible tabs).";
+    } else {
+      stateSpan.dataset.state = "active";
+      stateSpan.textContent = "loaded";
+      stateSpan.title = "Tab is fully loaded in memory.";
+    }
+    metaLine.appendChild(stateSpan);
+
     metaEl.appendChild(metaLine);
+    renderTabAnnotations(metaEl, tab);
 
     if (tab.pinned) {
       const pin = document.createElement("span");
@@ -905,6 +981,192 @@ function renderTabList(tabs, sortMode, useSortMode) {
   return tabList;
 }
 
+/**
+ * Render the annotation strip (tag chips + add-tag input + note button)
+ * inside a row's `.tab-meta`. Idempotent: calling it again on the same
+ * row replaces the previous strip, so edits can re-render in-place
+ * without rebuilding the whole list.
+ */
+function renderTabAnnotations(metaEl, tab) {
+  if (!metaEl || !tab) return;
+  const url = tab.url || tab.pendingUrl || "";
+  if (!url) return;
+  // Remove any prior strip (idempotent re-render).
+  const prior = metaEl.querySelector(".tab-annotations");
+  if (prior) prior.remove();
+
+  const strip = document.createElement("div");
+  strip.className = "tab-annotations";
+  strip.dataset.url = url;
+
+  const tags = (typeof getTagsFor === "function") ? getTagsFor(url, tabTagsMap) : [];
+  for (const tag of tags) {
+    const chip = document.createElement("span");
+    chip.className = "tab-tag-chip";
+    chip.dataset.tag = tag;
+    chip.textContent = tag;
+    chip.title = t("tab_tag_click_to_filter") || "Click to filter by this tag";
+    chip.tabIndex = 0;
+    chip.setAttribute("role", "button");
+    chip.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleTagFilter(tag);
+    });
+    const remove = document.createElement("button");
+    remove.className = "tab-tag-chip-remove";
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", t("btn_remove_tag") || "Remove tag");
+    remove.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const next = tags.filter(x => x !== tag);
+      tabTagsMap = setTagsFor(url, next, tabTagsMap);
+      persistTabTags();
+      renderTabAnnotations(metaEl, tab);
+      renderTagFilterChips();
+    });
+    chip.appendChild(remove);
+    strip.appendChild(chip);
+  }
+
+  // Add-tag input — invisible until the "+ tag" affordance is clicked,
+  // so rows without tags don't carry visual clutter for users who never
+  // use the feature.
+  const addBtn = document.createElement("button");
+  addBtn.className = "tab-tag-add";
+  addBtn.type = "button";
+  addBtn.textContent = "+ " + (t("label_tag") || "tag");
+  addBtn.title = t("tab_tag_add_tooltip") || "Add a tag to this tab";
+  addBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    addBtn.hidden = true;
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "tab-tag-input";
+    input.placeholder = t("tab_tag_input_placeholder") || "tag name…";
+    input.maxLength = 32;
+    const commit = () => {
+      const v = input.value.trim();
+      input.removeEventListener("blur", commit);
+      input.remove();
+      addBtn.hidden = false;
+      if (!v) return;
+      const next = tags.concat([v]);
+      tabTagsMap = setTagsFor(url, next, tabTagsMap);
+      persistTabTags();
+      renderTabAnnotations(metaEl, tab);
+      renderTagFilterChips();
+    };
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") { ev.preventDefault(); commit(); }
+      else if (ev.key === "Escape") { ev.preventDefault(); input.value = ""; commit(); }
+    });
+    input.addEventListener("blur", commit);
+    strip.insertBefore(input, addBtn);
+    input.focus();
+  });
+  strip.appendChild(addBtn);
+
+  // Note button — toggles a small inline textarea editor. We don't use a
+  // modal because the dashboard already has too many; an inline editor
+  // feels closer to a sticky note attached to the row.
+  const existingNote = (typeof getNoteFor === "function") ? getNoteFor(url, tabNotesMap) : "";
+  const noteBtn = document.createElement("button");
+  noteBtn.className = "tab-note-btn";
+  noteBtn.type = "button";
+  noteBtn.dataset.hasNote = existingNote ? "1" : "0";
+  noteBtn.textContent = existingNote ? "📝" : "📝+";
+  noteBtn.title = existingNote
+    ? (t("tab_note_edit_tooltip") || "Edit note") + ": " + existingNote.slice(0, 80)
+    : (t("tab_note_add_tooltip") || "Add a note");
+  noteBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const existingEditor = strip.parentElement.querySelector(".tab-note-editor");
+    if (existingEditor) { existingEditor.remove(); return; }
+    const editor = document.createElement("textarea");
+    editor.className = "tab-note-editor";
+    editor.rows = 3;
+    editor.maxLength = 4096;
+    editor.value = existingNote;
+    editor.placeholder = t("tab_note_editor_placeholder") || "Write a note about this tab…";
+    const commit = () => {
+      editor.removeEventListener("blur", commit);
+      const v = editor.value;
+      editor.remove();
+      tabNotesMap = setNoteFor(url, v, tabNotesMap);
+      persistTabNotes();
+      renderTabAnnotations(metaEl, tab);
+    };
+    editor.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") { ev.preventDefault(); editor.value = existingNote; commit(); }
+      // Cmd/Ctrl+Enter commits without blur (faster than reaching for the mouse).
+      if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); commit(); }
+    });
+    editor.addEventListener("blur", commit);
+    strip.parentElement.appendChild(editor);
+    editor.focus();
+  });
+  strip.appendChild(noteBtn);
+
+  metaEl.appendChild(strip);
+}
+
+/**
+ * Toggle a tag in the active filter set and re-render. Called from
+ * chip clicks (per-row) and from the toolbar tag-filter list.
+ */
+function toggleTagFilter(tag) {
+  const clean = (typeof sanitiseTag === "function") ? sanitiseTag(tag) : String(tag || "").toLowerCase().trim();
+  if (!clean) return;
+  const i = activeTagFilter.indexOf(clean);
+  if (i >= 0) activeTagFilter.splice(i, 1);
+  else activeTagFilter.push(clean);
+  renderTagFilterChips();
+  render();
+}
+
+/**
+ * Re-render the toolbar tag-filter chip strip from `tabTagsMap`. Hidden
+ * when no tags exist anywhere — until the user creates one, the row is
+ * dead UI weight.
+ */
+function renderTagFilterChips() {
+  const row = document.getElementById("tag-filter-row");
+  const host = document.getElementById("tag-filter-chips");
+  const clearBtn = document.getElementById("tag-filter-clear");
+  if (!row || !host) return;
+  const index = (typeof buildTagIndex === "function") ? buildTagIndex(tabTagsMap) : [];
+  if (index.length === 0) {
+    row.hidden = true;
+    activeTagFilter = [];
+    return;
+  }
+  row.hidden = false;
+  clearElement(host);
+  for (const { tag, count } of index) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "tag-filter-chip";
+    chip.dataset.tag = tag;
+    const active = activeTagFilter.includes(tag);
+    chip.dataset.active = active ? "1" : "0";
+    chip.setAttribute("aria-pressed", active ? "true" : "false");
+    chip.textContent = `${tag} (${count})`;
+    chip.addEventListener("click", () => toggleTagFilter(tag));
+    host.appendChild(chip);
+  }
+  if (clearBtn) {
+    clearBtn.hidden = activeTagFilter.length === 0;
+    if (!clearBtn.dataset.bound) {
+      clearBtn.dataset.bound = "1";
+      clearBtn.addEventListener("click", () => {
+        activeTagFilter = [];
+        renderTagFilterChips();
+        render();
+      });
+    }
+  }
+}
+
 function renderSingleTabDomain(domainBucket, tab) {
   const wrapper = document.createElement("div");
   wrapper.className = "domain-details domain-single";
@@ -928,7 +1190,7 @@ function renderSingleTabDomain(domainBucket, tab) {
   favicon.alt = "";
   favicon.referrerPolicy = "no-referrer";
   favicon.loading = "lazy";
-  const safeIcon = isSafeIconUrl(tab.favIconUrl) ? tab.favIconUrl : null;
+  const safeIcon = faviconUrlForTab(tab);
   if (safeIcon) {
     setImageWithFallback(favicon, [safeIcon, FALLBACK_GLOBE_URL], ["tab", "fallback"]);
   } else {
@@ -1026,8 +1288,12 @@ function renderDomainSection(domainBucket, tabsFiltered, sortMode) {
   const domainTitle = document.createElement("strong");
   domainTitle.textContent = domainBucket.domain;
 
+  // Pick the first tab in this domain bucket whose favicon resolves under
+  // the new `_favicon`-API-aware helper. With the helper, *any* tab whose
+  // page URL is http/https produces a CSP-safe URL, so this typically
+  // succeeds on the first match; the find loop is kept for robustness.
   const domainFaviconUrl =
-    tabsFiltered.find((tab) => isSafeIconUrl(tab.favIconUrl))?.favIconUrl || null;
+    tabsFiltered.map(faviconUrlForTab).find(Boolean) || null;
   domainFavicon.referrerPolicy = "no-referrer";
   domainFavicon.loading = "lazy";
 
@@ -1352,7 +1618,7 @@ function renderDuplicates() {
 
   const searchTerm = searchInput.value.trim().toLowerCase();
   const tabsForDuplicates = currentTabs
-    .filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab))
+    .filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab) && passesTagFilter(tab))
     .filter((tab) => matchesSearch(tab, searchTerm));
 
   const groups = buildDuplicateGroupsLocal(tabsForDuplicates);
@@ -1417,7 +1683,7 @@ function closeAllDuplicates(keepNewest) {
   const includePinned = dupIncludePinnedToggle.checked;
   const searchTerm = searchInput.value.trim().toLowerCase();
   const tabsForDuplicates = currentTabs
-    .filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab))
+    .filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab) && passesTagFilter(tab))
     .filter((tab) => matchesSearch(tab, searchTerm));
 
   const groups = buildDuplicateGroupsLocal(tabsForDuplicates);
@@ -1660,6 +1926,7 @@ function hideAchievementToast() {
 function render() {
   closeGroupMenu();
   clearElement(bucketList);
+  renderTagFilterChips();
 
   const searchTerm = searchInput ? searchInput.value.trim().toLowerCase() : settings.search.toLowerCase();
   const minTabsRaw = minTabsInput ? Number(minTabsInput.value) || 1 : Number(settings.minTabs) || 1;
@@ -1679,7 +1946,7 @@ function render() {
 
       for (const domainBucket of group.domains) {
         const domainMatch = searchTerm ? domainBucket.domain.toLowerCase().includes(searchTerm) : true;
-        const baseTabs = domainBucket.tabs.filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab));
+        const baseTabs = domainBucket.tabs.filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab) && passesTagFilter(tab));
         let tabsFiltered = baseTabs;
 
         if (searchTerm && !groupMatch && !domainMatch) {
@@ -1715,7 +1982,7 @@ function render() {
 
     for (const group of currentGroups) {
       const groupMatch = searchTerm ? group.groupTitle.toLowerCase().includes(searchTerm) : true;
-      const baseTabs = group.tabs.filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab));
+      const baseTabs = group.tabs.filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab) && passesTagFilter(tab));
       let tabsFiltered = baseTabs;
 
       if (searchTerm && !groupMatch) {
@@ -1741,7 +2008,7 @@ function render() {
 
     for (const domainBucket of currentDomains) {
       const domainMatch = searchTerm ? domainBucket.domain.toLowerCase().includes(searchTerm) : true;
-      const baseTabs = domainBucket.tabs.filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab));
+      const baseTabs = domainBucket.tabs.filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab) && passesTagFilter(tab));
       let tabsFiltered = baseTabs;
 
       if (searchTerm && !domainMatch) {
@@ -1763,7 +2030,7 @@ function render() {
   }
 
   const tabsFiltered = currentTabs
-    .filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab))
+    .filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab) && passesTagFilter(tab))
     .filter((tab) => matchesSearch(tab, searchTerm));
 
   if (!tabsFiltered.length) { renderEmpty(searchTerm, minTabs); syncSelectionUI(); return; }
@@ -1929,6 +2196,9 @@ async function init() {
   await initI18n();
   normalizeSettings();
   applySettingsToUI();
+  // Load annotations BEFORE the first render so rows show their tags
+  // immediately rather than flashing in after a roundtrip.
+  await loadTabAnnotations();
   await loadSessions();
   loadData();
 }
@@ -2176,5 +2446,192 @@ chrome.tabs.onRemoved.addListener(scheduleRefresh);
 chrome.tabs.onUpdated.addListener(scheduleRefresh);
 chrome.tabs.onActivated.addListener(scheduleRefresh);
 if (chrome.tabGroups && chrome.tabGroups.onUpdated) chrome.tabGroups.onUpdated.addListener(scheduleRefresh);
+
+/* ── Close localhost / IP tabs button ──
+   One-shot dev cleanup. Sends a message to the background which:
+     - filters tabs whose hostname is `localhost`, `*.local`, or an IP literal
+     - skips pinned tabs
+     - removes the rest in a single chrome.tabs.remove call
+   The dashboard refreshes via the existing onRemoved listener. */
+const closeLocalhostBtn = document.getElementById("close-localhost");
+if (closeLocalhostBtn) {
+  closeLocalhostBtn.addEventListener("click", async () => {
+    closeLocalhostBtn.disabled = true;
+    try {
+      const res = await chrome.runtime.sendMessage({ type: "tabs:closeLocalAndIpHosts" });
+      if (res && res.ok) {
+        const skipped = res.skippedPinned ? ` (${res.skippedPinned} pinned skipped)` : "";
+        showUndoToast(`Closed ${res.closed} localhost / IP tab${res.closed === 1 ? "" : "s"}${skipped}`);
+      } else {
+        showUndoToast("Couldn't close local tabs.");
+      }
+    } finally {
+      closeLocalhostBtn.disabled = false;
+    }
+  });
+}
+
+/* ── Cmd+K dashboard search ──
+   Plain-text fuzzy match across title, URL, and group name across every
+   open tab. Renders as a floating result list under the search input;
+   Enter / click activates the tab via `chrome.tabs.update({active})`
+   and focuses its window. Keep dependency-free — no AI, no network.
+   See AGENTS.md → "i18n consistency": the input has a data-i18n-placeholder. */
+
+const dashboardSearchShell = document.getElementById("dashboard-search-shell");
+const dashboardSearchInput = document.getElementById("dashboard-search");
+const dashboardSearchResults = document.getElementById("dashboard-search-results");
+
+function isCmdK(e) {
+  // Cmd+K on macOS, Ctrl+K elsewhere. Avoid firing while typing in another field.
+  if (e.key !== "k" && e.key !== "K") return false;
+  return e.metaKey || e.ctrlKey;
+}
+
+function openSearch() {
+  if (!dashboardSearchShell || !dashboardSearchInput) return;
+  dashboardSearchShell.hidden = false;
+  dashboardSearchInput.value = "";
+  dashboardSearchInput.focus();
+  renderDashboardSearchResults("");
+}
+function closeSearch() {
+  if (!dashboardSearchShell) return;
+  dashboardSearchShell.hidden = true;
+  if (dashboardSearchResults) while (dashboardSearchResults.firstChild) dashboardSearchResults.removeChild(dashboardSearchResults.firstChild);
+}
+
+/**
+ * Tiny scorer: tokenises the query on whitespace and adds points for each
+ * token that appears as a substring of title / URL / group title.
+ * Title hits weigh more than URL hits because that's typically what the
+ * user is recalling. Returns a score (higher = better match) or 0 for
+ * "doesn't match all tokens" (which the caller filters out).
+ */
+function scoreSearchHit(tab, tokens, groupTitleByTabId) {
+  const title = (tab.title || "").toLowerCase();
+  const url = (tab.url || tab.pendingUrl || "").toLowerCase();
+  const groupTitle = (groupTitleByTabId.get(tab.id) || "").toLowerCase();
+  let score = 0;
+  for (const tok of tokens) {
+    let hit = false;
+    if (title.includes(tok)) { score += 3; hit = true; }
+    if (url.includes(tok)) { score += 1; hit = true; }
+    if (groupTitle.includes(tok)) { score += 2; hit = true; }
+    if (!hit) return 0;  // every token must match somewhere
+  }
+  // Tiny activeness bonus so two equal-scoring tabs prefer the more recent.
+  if (tab.lastAccessed) score += Math.min(1, tab.lastAccessed / 1e13);
+  return score;
+}
+
+async function renderDashboardSearchResults(query) {
+  if (!dashboardSearchResults) return;
+  while (dashboardSearchResults.firstChild) dashboardSearchResults.removeChild(dashboardSearchResults.firstChild);
+  const q = (query || "").trim().toLowerCase();
+  if (!q) return;
+  const tokens = q.split(/\s+/).filter(Boolean);
+  const tabs = await chrome.tabs.query({});
+  const groups = chrome.tabGroups
+    ? await new Promise((res) => chrome.tabGroups.query({}, res))
+    : [];
+  const groupById = new Map(groups.map(g => [g.id, g.title || ""]));
+  const groupTitleByTabId = new Map(tabs.map(t => [t.id, groupById.get(t.groupId) || ""]));
+  const scored = tabs
+    .map(t => ({ tab: t, score: scoreSearchHit(t, tokens, groupTitleByTabId) }))
+    .filter(x => x.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 12);
+
+  if (!scored.length) {
+    const empty = document.createElement("div");
+    empty.className = "dashboard-search-empty";
+    empty.textContent = "No matches";
+    dashboardSearchResults.appendChild(empty);
+    return;
+  }
+
+  scored.forEach(({ tab }, idx) => {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "dashboard-search-row";
+    row.role = "option";
+    row.dataset.tabId = String(tab.id);
+    row.dataset.windowId = String(tab.windowId);
+    if (idx === 0) {
+      row.classList.add("focused");
+      row.setAttribute("aria-selected", "true");
+    } else {
+      row.setAttribute("aria-selected", "false");
+    }
+
+    const titleEl = document.createElement("div");
+    titleEl.className = "dashboard-search-title";
+    titleEl.textContent = tab.title || "(untitled)";
+    row.appendChild(titleEl);
+
+    const urlEl = document.createElement("div");
+    urlEl.className = "dashboard-search-url";
+    urlEl.textContent = tab.url || tab.pendingUrl || "";
+    row.appendChild(urlEl);
+
+    row.addEventListener("click", () => activateSearchHit(tab));
+    dashboardSearchResults.appendChild(row);
+  });
+}
+
+async function activateSearchHit(tab) {
+  try {
+    await chrome.tabs.update(tab.id, { active: true });
+    if (tab.windowId !== undefined) await chrome.windows.update(tab.windowId, { focused: true });
+  } catch (err) {
+    console.warn("[search] activate failed", err);
+  }
+  closeSearch();
+}
+
+if (dashboardSearchInput) {
+  dashboardSearchInput.addEventListener("input", () => renderDashboardSearchResults(dashboardSearchInput.value));
+  dashboardSearchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { closeSearch(); return; }
+    if (e.key === "Enter") {
+      const focused = dashboardSearchResults && dashboardSearchResults.querySelector(".focused");
+      if (focused) {
+        const tabId = Number(focused.dataset.tabId);
+        const windowId = Number(focused.dataset.windowId);
+        activateSearchHit({ id: tabId, windowId });
+      }
+      return;
+    }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const rows = dashboardSearchResults ? Array.from(dashboardSearchResults.querySelectorAll(".dashboard-search-row")) : [];
+      if (!rows.length) return;
+      const currentIdx = rows.findIndex(r => r.classList.contains("focused"));
+      const delta = e.key === "ArrowDown" ? 1 : -1;
+      const nextIdx = Math.max(0, Math.min(rows.length - 1, (currentIdx < 0 ? 0 : currentIdx) + delta));
+      rows.forEach(r => {
+        r.classList.remove("focused");
+        r.setAttribute("aria-selected", "false");
+      });
+      rows[nextIdx].classList.add("focused");
+      rows[nextIdx].setAttribute("aria-selected", "true");
+      rows[nextIdx].scrollIntoView({ block: "nearest" });
+    }
+  });
+}
+
+document.addEventListener("keydown", (e) => {
+  if (isCmdK(e)) {
+    // Don't hijack Cmd+K when the user is typing in some other field.
+    const tag = (e.target && e.target.tagName) || "";
+    if (tag === "INPUT" || tag === "TEXTAREA") return;
+    e.preventDefault();
+    openSearch();
+  }
+  if (e.key === "Escape" && dashboardSearchShell && !dashboardSearchShell.hidden) {
+    closeSearch();
+  }
+});
 
 init();
