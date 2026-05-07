@@ -69,20 +69,141 @@ document.getElementById("action-discard").addEventListener("click", async () => 
   }
 });
 
-// Save session
+// Save session — delegated to the SW so the canonical SESSIONS_KEY in
+// background.js is the single source of truth (the prior popup-side
+// implementation wrote to a separate `sessions_v1` key that the
+// dashboard never read, so saved sessions were invisible there).
 document.getElementById("action-save-session").addEventListener("click", async () => {
-  const tabs = await tabsQuery({});
   const name = t("session_default_name", new Date().toLocaleDateString());
-  const session = {
-    name,
-    tabs: tabs.map((t) => ({ url: t.url || t.pendingUrl, title: t.title })),
-    createdAt: Date.now()
-  };
-  const SESSIONS_KEY = "sessions_v1";
-  const existing = await getLocal(SESSIONS_KEY, []);
-  existing.unshift(session);
-  await setLocal(SESSIONS_KEY, existing.slice(0, 50));
-  showFeedback(t("popup_feedback_session_saved"));
+  const res = await chrome.runtime.sendMessage({ type: "sessions:save", name });
+  if (res && res.ok) {
+    showFeedback(t("popup_feedback_session_saved"));
+  }
+});
+
+// Load session — opens an inline picker. We list summaries (no tab
+// payloads) for speed, then dispatch `sessions:restore` to the SW so the
+// restore survives the popup closing.
+const sessionPicker = document.getElementById("session-picker");
+const loadSessionBtn = document.getElementById("action-load-session");
+
+/** Pluralised "N tab(s) · <date>" string, reusing the dashboard's keys. */
+function formatSessionMeta(count, createdAt) {
+  const dt = createdAt ? new Date(createdAt).toLocaleString() : "";
+  const key = count === 1 ? "tab_with_date" : "tabs_with_date";
+  return t(key, count, dt);
+}
+
+function hideSessionPicker(returnFocus) {
+  if (!sessionPicker) return;
+  sessionPicker.hidden = true;
+  sessionPicker.textContent = "";
+  // Return focus to the trigger so keyboard users don't lose place.
+  if (returnFocus && loadSessionBtn) loadSessionBtn.focus();
+}
+
+/**
+ * Keyboard handler for the picker. Arrow keys cycle focus across rows,
+ * Escape closes and returns focus to the trigger, Enter activates the
+ * focused row (browsers do this for `<button>` already, but only when
+ * the row has focus — arrow keys via this handler get us there).
+ */
+function pickerKeydown(e) {
+  const rows = Array.from(sessionPicker.querySelectorAll(".session-picker-row"));
+  if (!rows.length) {
+    if (e.key === "Escape") { e.preventDefault(); hideSessionPicker(true); }
+    return;
+  }
+  const idx = rows.indexOf(document.activeElement);
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    const next = idx >= 0 ? rows[(idx + 1) % rows.length] : rows[0];
+    next.focus();
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    const prev = idx > 0 ? rows[idx - 1] : rows[rows.length - 1];
+    prev.focus();
+  } else if (e.key === "Home") {
+    e.preventDefault(); rows[0].focus();
+  } else if (e.key === "End") {
+    e.preventDefault(); rows[rows.length - 1].focus();
+  } else if (e.key === "Escape") {
+    e.preventDefault(); hideSessionPicker(true);
+  }
+}
+
+async function openSessionPicker() {
+  if (!sessionPicker) return;
+  // Toggle: clicking the button again with the picker open hides it.
+  if (!sessionPicker.hidden) { hideSessionPicker(true); return; }
+  const res = await chrome.runtime.sendMessage({ type: "sessions:list" });
+  const sessions = (res && res.sessions) || [];
+  sessionPicker.textContent = "";
+  if (!sessions.length) {
+    const empty = document.createElement("div");
+    empty.className = "session-picker-empty";
+    empty.textContent = t("empty_no_sessions");
+    sessionPicker.appendChild(empty);
+  } else {
+    // Cap at 8 most-recent — popup is height-constrained; older sessions
+    // remain reachable from the dashboard's full session list.
+    for (const s of sessions.slice(0, 8)) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "session-picker-row";
+      row.setAttribute("role", "option");
+      const title = document.createElement("div");
+      title.className = "session-picker-title";
+      title.textContent = s.name || t("untitled");
+      const meta = document.createElement("div");
+      meta.className = "session-picker-meta";
+      meta.textContent = formatSessionMeta(s.count, s.createdAt);
+      row.append(title, meta);
+      row.addEventListener("click", async () => {
+        const r = await chrome.runtime.sendMessage({ type: "sessions:restore", id: s.id });
+        hideSessionPicker(false);
+        if (r && r.ok) {
+          showFeedback(t("popup_feedback_session_restored", r.count));
+          // Window opens in background; close popup to surface it.
+          window.close();
+        } else {
+          showFeedback(t("popup_feedback_session_restore_failed"));
+        }
+      });
+      sessionPicker.appendChild(row);
+    }
+  }
+  sessionPicker.hidden = false;
+  // Move focus into the picker so arrow keys work without an extra tab.
+  const firstRow = sessionPicker.querySelector(".session-picker-row");
+  if (firstRow) firstRow.focus();
+}
+
+if (loadSessionBtn) loadSessionBtn.addEventListener("click", openSessionPicker);
+if (sessionPicker) sessionPicker.addEventListener("keydown", pickerKeydown);
+
+// Outside-click dismissal. Listening on `mousedown` (not `click`) so we
+// dismiss before any newly-revealed control underneath consumes the
+// click. Excludes the picker itself and the trigger (which has its own
+// toggle behaviour).
+document.addEventListener("mousedown", (e) => {
+  if (!sessionPicker || sessionPicker.hidden) return;
+  if (e.target.closest("#session-picker")) return;
+  if (e.target.closest("#action-load-session")) return;
+  hideSessionPicker(false);
+});
+
+// Close localhost / IP / *.local tabs — uses the existing background
+// handler so logic stays single-sourced (same code the dashboard button
+// drives).
+const closeLocalBtn = document.getElementById("action-close-local");
+if (closeLocalBtn) closeLocalBtn.addEventListener("click", async () => {
+  const res = await chrome.runtime.sendMessage({ type: "tabs:closeLocalAndIpHosts" });
+  if (res && res.ok) {
+    const n = res.closed || 0;
+    if (n > 0) showFeedback(t("popup_feedback_closed_local", n));
+    else showFeedback(t("popup_feedback_nothing"));
+  }
 });
 
 // Sort tabs by domain

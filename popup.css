@@ -121,7 +121,9 @@ h2 {
   color: var(--muted);
 }
 
-/* ── Action grid (3×2) ── */
+/* ── Action grid ──
+   3 columns × N rows. Tile count is fixed in popup.html (currently 6);
+   the row count auto-fills, so adding/removing tiles needs no CSS edit. */
 .action-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -253,7 +255,9 @@ h2 {
   transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
 }
 
-.reading-item:hover .reading-item-remove {
+.reading-item:hover .reading-item-remove,
+.reading-item:focus-within .reading-item-remove,
+.reading-item-remove:focus-visible {
   opacity: 1;
 }
 
@@ -322,7 +326,24 @@ footer {
   outline-offset: 2px;
 }
 
-/* ── Tooltips ── */
+/* ── Tooltips ───────────────────────────────────────────────────────────
+ *
+ * Constraints (popup-specific):
+ *   - Body is 300px wide × 12px padding → 276px usable
+ *   - 3-col tile grid → each tile ≈88px, far narrower than the tooltip
+ *
+ * Strategy: keep the conventional "tooltip above the trigger" direction
+ * — that puts the tooltip away from where the user's cursor will travel
+ * next (downward to the next row), instead of obscuring it. The actual
+ * popup clipping problem was *horizontal*: a 160px tooltip centered on
+ * an 88px tile in column 1 sticks 36px past the popup's left edge.
+ *
+ * Fix: edge columns anchor the tooltip to the tile's outer side (left:0
+ * for column 1, right:0 for column 3) so the 160px width grows inward
+ * into the middle column where there's room. Middle column stays
+ * centered. Non-tile tooltips (session-btn, dashboard-link) are
+ * full-width-ish, so default centering already fits.
+ */
 [data-tooltip] {
   position: relative;
 }
@@ -342,7 +363,9 @@ footer {
   line-height: 1.35;
   white-space: normal;
   width: max-content;
-  max-width: 180px;
+  /* Tightened from 180px so the centered tooltip on a middle-column
+     tile (36px overhang each side) still fits within 276px. */
+  max-width: 160px;
   text-align: center;
   pointer-events: none;
   opacity: 0;
@@ -357,10 +380,106 @@ footer {
   transform: translateX(-50%) translateY(0);
 }
 
+/* Leftmost column (1st, 4th tile): anchor tooltip to the tile's left
+   edge so it can't poke past the popup's left border. */
+.action-grid .action-tile:nth-child(3n+1)[data-tooltip]::after {
+  left: 0;
+  transform: translateX(0) translateY(4px);
+}
+.action-grid .action-tile:nth-child(3n+1)[data-tooltip]:hover::after,
+.action-grid .action-tile:nth-child(3n+1)[data-tooltip]:focus-visible::after {
+  transform: translateX(0) translateY(0);
+}
+
+/* Rightmost column (3rd, 6th tile): anchor to the tile's right edge. */
+.action-grid .action-tile:nth-child(3n)[data-tooltip]::after {
+  left: auto;
+  right: 0;
+  transform: translateX(0) translateY(4px);
+}
+.action-grid .action-tile:nth-child(3n)[data-tooltip]:hover::after,
+.action-grid .action-tile:nth-child(3n)[data-tooltip]:focus-visible::after {
+  transform: translateX(0) translateY(0);
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* ── Save / Load session row ─────────────────────────────────────────── */
+/* Sits below the 6-tile action grid as thin full-width buttons. The
+   visual hierarchy reflects intent: tiles = single-action commands,
+   thin buttons = transient operations (save, load) that aren't part of
+   the everyday cleanup loop. */
+.session-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 8px;
+}
+.session-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 10px;
+  font: inherit;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-raised);
+  color: var(--text);
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.session-btn:hover { background: var(--accent-subtle); border-color: var(--accent); }
+.session-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.session-btn-icon { font-size: 13px; }
+
+.session-picker {
+  margin-top: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-raised);
+  max-height: 180px;
+  overflow-y: auto;
+}
+.session-picker-empty {
+  padding: 10px;
+  font-size: 12px;
+  text-align: center;
+  opacity: 0.7;
+}
+.session-picker-row {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  padding: 8px 10px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border);
+  font: inherit;
+}
+.session-picker-row:last-child { border-bottom: 0; }
+.session-picker-row:hover, .session-picker-row:focus-visible {
+  background: var(--accent-subtle);
+  outline: none;
+}
+.session-picker-title {
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.session-picker-meta {
+  font-size: 11px;
+  opacity: 0.7;
+  margin-top: 2px;
 }

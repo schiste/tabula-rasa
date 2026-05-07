@@ -26,10 +26,6 @@
         <span class="tile-icon">💤</span>
         <span class="tile-label" data-i18n="popup_tile_discard">Free memory</span>
       </button>
-      <button id="action-save-session" class="action-tile" data-ui="action-save-session" data-i18n-tooltip="popup_tip_save_session" data-tooltip="Save all open tabs as a session to restore later">
-        <span class="tile-icon">💾</span>
-        <span class="tile-label" data-i18n="popup_tile_save_session">Save session</span>
-      </button>
       <button id="action-sort-domain" class="action-tile" data-ui="action-sort-domain" data-i18n-tooltip="popup_tip_sort_domain" data-tooltip="Reorder ungrouped tabs so same-domain tabs sit together">
         <span class="tile-icon">↕</span>
         <span class="tile-label" data-i18n="popup_tile_sort_domain">Sort by site</span>
@@ -38,7 +34,23 @@
         <span class="tile-icon">📂</span>
         <span class="tile-label" data-i18n="popup_tile_group_old">Group old</span>
       </button>
+      <button id="action-close-local" class="action-tile" data-ui="action-close-local" data-i18n-tooltip="popup_tip_close_local" data-tooltip="Close every tab pointing at localhost, an IP literal, or *.local — fast cleanup after dev sessions">
+        <span class="tile-icon">🖥</span>
+        <span class="tile-label" data-i18n="popup_tile_close_local">Close local tabs</span>
+      </button>
     </nav>
+
+    <div class="session-row">
+      <button id="action-save-session" class="session-btn" data-ui="action-save-session" data-i18n-tooltip="popup_tip_save_session" data-tooltip="Save all open tabs as a session to restore later">
+        <span class="session-btn-icon" aria-hidden="true">💾</span>
+        <span data-i18n="popup_tile_save_session">Save session</span>
+      </button>
+      <button id="action-load-session" class="session-btn" data-ui="action-load-session" data-i18n-tooltip="popup_tip_load_session" data-tooltip="Restore a previously saved session into a new window">
+        <span class="session-btn-icon" aria-hidden="true">📂</span>
+        <span data-i18n="popup_tile_load_session">Load session</span>
+      </button>
+    </div>
+    <div id="session-picker" class="session-picker" role="listbox" data-i18n-aria-label="popup_session_picker_label" aria-label="Saved sessions" hidden></div>
 
     <div id="action-feedback" class="feedback" role="status" aria-live="polite" aria-atomic="true" hidden></div>
 

@@ -539,6 +539,9 @@
   "popup_feedback_discarded": "$1 onglets déchargés",
   "popup_feedback_nothing": "Rien à faire",
   "popup_feedback_session_saved": "Session sauvegardée",
+  "popup_feedback_session_restored": "$1 onglets restaurés",
+  "popup_feedback_session_restore_failed": "Impossible de restaurer cette session",
+  "popup_feedback_closed_local": "$1 onglets locaux fermés",
   "popup_feedback_sorted": "Onglets triés par domaine",
   "popup_feedback_grouped_old": "Anciens onglets groupés",
   "popup_feedback_read_later": "Ajouté à la file",
@@ -547,6 +550,9 @@
   "popup_tile_snooze": "Mettre en veille",
   "popup_tile_discard": "Libérer mémoire",
   "popup_tile_save_session": "Sauver session",
+  "popup_tile_load_session": "Charger session",
+  "popup_session_picker_label": "Sessions sauvegardées",
+  "popup_tile_close_local": "Fermer onglets locaux",
   "popup_tile_sort_domain": "Trier par site",
   "popup_tile_group_old": "Grouper anciens",
 
@@ -554,6 +560,8 @@
   "popup_tip_snooze": "Fermer cet onglet et le rouvrir plus tard",
   "popup_tip_discard": "Décharger les onglets inactifs pour libérer de la mémoire",
   "popup_tip_save_session": "Sauvegarder tous les onglets ouverts pour les restaurer plus tard",
+  "popup_tip_load_session": "Restaurer une session sauvegardée dans une nouvelle fenêtre",
+  "popup_tip_close_local": "Fermer chaque onglet pointant vers localhost, une IP, ou *.local",
   "popup_tip_sort_domain": "Réordonner les onglets non groupés par domaine",
   "popup_tip_group_old": "Déplacer les anciens onglets dans un groupe réduit",
 

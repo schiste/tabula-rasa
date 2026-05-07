@@ -526,6 +526,9 @@
   "popup_feedback_discarded": "Discarded $1 tabs",
   "popup_feedback_nothing": "Nothing to do",
   "popup_feedback_session_saved": "Session saved",
+  "popup_feedback_session_restored": "Restored $1 tabs",
+  "popup_feedback_session_restore_failed": "Couldn't restore that session",
+  "popup_feedback_closed_local": "Closed $1 local tabs",
   "popup_feedback_sorted": "Tabs sorted by domain",
   "popup_feedback_grouped_old": "Old tabs grouped",
   "popup_feedback_read_later": "Added to queue",
@@ -534,6 +537,9 @@
   "popup_tile_snooze": "Snooze tab",
   "popup_tile_discard": "Free memory",
   "popup_tile_save_session": "Save session",
+  "popup_tile_load_session": "Load session",
+  "popup_session_picker_label": "Saved sessions",
+  "popup_tile_close_local": "Close local tabs",
   "popup_tile_sort_domain": "Sort by site",
   "popup_tile_group_old": "Group old",
 
@@ -541,6 +547,8 @@
   "popup_tip_snooze": "Close this tab and reopen it later",
   "popup_tip_discard": "Unload inactive tabs to free memory",
   "popup_tip_save_session": "Save all open tabs as a session to restore later",
+  "popup_tip_load_session": "Restore a previously saved session into a new window",
+  "popup_tip_close_local": "Close every tab pointing at localhost, an IP literal, or *.local",
   "popup_tip_sort_domain": "Reorder ungrouped tabs so same-domain tabs sit together",
   "popup_tip_group_old": "Move stale tabs into a collapsed group",
 
