@@ -111,3 +111,27 @@ test("excessive nesting fails closed", () => {
   const { snapshot } = sanitizeImportSnapshot({ tabOrganizerSessions: [{ id: "s", tabs: [{ url: "https://a.com" }], meta: deep }] });
   assert.equal(snapshot.tabOrganizerSessions.length, 0);
 });
+
+test("browser-internal pages with side effects and other extensions are rejected", () => {
+  for (const url of ["chrome://restart", "chrome://quit/", "chrome://settings/reset", "about:config", "edge://settings", "chrome-extension://abcdefghijklmnopabcdefghijklmnop/options.html"]) {
+    const { snapshot } = sanitizeImportSnapshot({ tabulaReadingQueue: [{ id: "r", url }] });
+    assert.equal(snapshot.tabulaReadingQueue.length, 0, url);
+  }
+});
+
+test("exact safe browser pages are kept (case-insensitive)", () => {
+  for (const url of ["chrome://newtab/", "CHROME://NEWTAB", "about:blank"]) {
+    const { snapshot } = sanitizeImportSnapshot({ tabOrganizerSessions: [{ id: "s", tabs: [{ url }] }] });
+    assert.equal(snapshot.tabOrganizerSessions.length, 1, url);
+  }
+});
+
+test("this extension's own pages are kept, but only its own origin", () => {
+  const own = "chrome-extension://ownextensionidownextensionidabcd/";
+  const { sanitizeImportSnapshot: rawOwn } = loadClassicScript(
+    "settings.js", ["sanitizeImportSnapshot"], { chrome: { runtime: { getURL: (p) => own + p } } }
+  );
+  const run = (o) => JSON.parse(JSON.stringify(rawOwn(o)));
+  const { snapshot } = run({ tabOrganizerSessions: [{ id: "s", tabs: [{ url: own + "dashboard.html" }, { url: "chrome-extension://otherextensionidotherextension/x.html" }] }] });
+  assert.deepEqual(snapshot.tabOrganizerSessions[0].tabs.map((t) => t.url), [own + "dashboard.html"]);
+});

@@ -409,18 +409,36 @@ function settingValueMatchesType(key, value) {
 const SETTINGS_URL_FIELDS = new Set(["url", "href", "pendingUrl", "pageUrl"]);
 // Array fields whose elements are bare URL strings.
 const SETTINGS_URL_LIST_FIELDS = new Set(["urls"]);
-// Allowlist (fail-safe): anything else — javascript:, data:, file:, blob:, and
-// custom protocol handlers (ms-msdt:, steam:, intent: ...) that tabs.create
-// would hand to an external app — is rejected.
-const SETTINGS_ALLOWED_URL_SCHEMES = new Set(["http:", "https:", "about:", "chrome:", "chrome-extension:", "edge:"]);
+// Allowlist (fail-safe), matching isWebUrl: only http(s) schemes, plus a few
+// exact, side-effect-free browser pages that sessions legitimately contain.
+// Whole chrome:/about:/edge: schemes are NOT allowed: some internal pages act
+// on navigation (chrome://restart, chrome://quit). Other extensions' pages are
+// not allowed either; only this extension's own origin is.
+const SETTINGS_ALLOWED_URL_SCHEMES = new Set(["http:", "https:"]);
+const SETTINGS_ALLOWED_EXACT_URLS = new Set([
+  "chrome://newtab", "chrome://newtab/", "about:blank", "about:newtab", "edge://newtab", "edge://newtab/"
+]);
 // Imported data never legitimately nests deeper than this; deeper = reject.
 const SETTINGS_MAX_IMPORT_DEPTH = 8;
+
+function ownExtensionOrigin() {
+  try {
+    if (typeof chrome !== "undefined" && chrome && chrome.runtime && typeof chrome.runtime.getURL === "function") {
+      return chrome.runtime.getURL("").toLowerCase(); // "chrome-extension://<id>/"
+    }
+  } catch (_) { /* not in an extension context */ }
+  return null;
+}
 
 function isAllowedImportUrl(value) {
   if (value === "" || value === null || value === undefined) return true;
   if (typeof value !== "string") return false;
   // Browsers ignore control chars/whitespace inside schemes; strip before parsing.
   const compact = Array.from(value).filter((ch) => ch.charCodeAt(0) > 32).join("");
+  const lower = compact.toLowerCase();
+  if (SETTINGS_ALLOWED_EXACT_URLS.has(lower)) return true;
+  const own = ownExtensionOrigin();
+  if (own && lower.startsWith(own)) return true;
   // Scheme per RFC 3986; no URL() dependency so this also runs in vm/worker contexts.
   const m = /^([a-z][a-z0-9+.-]*:)/i.exec(compact);
   return !!m && SETTINGS_ALLOWED_URL_SCHEMES.has(m[1].toLowerCase());
