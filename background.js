@@ -36,6 +36,91 @@ let achievementRefreshTimer = null;
 let achievementDotIcons = null;
 let achievementDotFallback = false;
 
+/* ── Infrastructure: settings readiness, storage mutex, write buffers ── */
+
+// MV3 service workers cold-start with default settings; every listener must
+// `await ready()` before reading settingsCache. Re-assignable on refresh.
+let settingsLoaded = false;
+let settingsReady = Promise.resolve();
+function ready() { return settingsReady.catch(() => {}); }
+function reloadSettings() { settingsReady = refreshSettingsCache(); return ready(); }
+
+// Per-key promise-chain mutex for read-modify-write on extension storage.
+// `updater(current)` may return a new value (stored) or undefined (no write).
+const storageLocks = new Map();
+function updateStorageKey(key, updater, fallback, area) {
+  const store = area === "session" ? chrome.storage.session : chrome.storage.local;
+  const lockKey = `${area || "local"}:${key}`;
+  const prev = storageLocks.get(lockKey) || Promise.resolve();
+  const run = prev.then(async () => {
+    const data = await store.get({ [key]: fallback });
+    const current = data[key];
+    const next = await updater(current);
+    if (next === undefined) return current;
+    await store.set({ [key]: next });
+    return next;
+  });
+  const tail = run.catch(() => {});
+  storageLocks.set(lockKey, tail);
+  tail.then(() => { if (storageLocks.get(lockKey) === tail) storageLocks.delete(lockKey); });
+  return run;
+}
+
+// Buffered high-frequency writers (analytics counters, activity log). Flushed
+// through the mutex on a short debounce and before long awaits.
+const BUFFER_FLUSH_MS = 800;
+const analyticsBuffer = Object.create(null);
+let analyticsFlushTimer = null;
+const activityBuffer = [];
+let activityFlushTimer = null;
+
+function flushAnalytics() {
+  if (analyticsFlushTimer) { clearTimeout(analyticsFlushTimer); analyticsFlushTimer = null; }
+  const keys = Object.keys(analyticsBuffer);
+  if (!keys.length) return Promise.resolve();
+  const delta = {};
+  for (const k of keys) { delta[k] = analyticsBuffer[k]; delete analyticsBuffer[k]; }
+  return updateStorageKey(ANALYTICS_KEY, (cur) => {
+    const analytics = cur && typeof cur === "object" && !Array.isArray(cur) ? cur : {};
+    for (const [k, v] of Object.entries(delta)) analytics[k] = (analytics[k] || 0) + v;
+    analytics.updatedAt = Date.now();
+    return analytics;
+  }, {}).catch((err) => log("analytics:flush-error", err));
+}
+
+function flushActivity() {
+  if (activityFlushTimer) { clearTimeout(activityFlushTimer); activityFlushTimer = null; }
+  if (!activityBuffer.length) return Promise.resolve();
+  const entries = activityBuffer.splice(0, activityBuffer.length).reverse(); // newest first
+  return updateStorageKey(ACTIVITY_LOG_KEY, (cur) => {
+    const actLog = Array.isArray(cur) ? cur : [];
+    return entries.concat(actLog).slice(0, 1000);
+  }, []).catch((err) => log("activityLog:flush-error", err));
+}
+
+function flushBuffers() { return Promise.all([flushAnalytics(), flushActivity()]); }
+
+if (chrome.runtime && chrome.runtime.onSuspend) {
+  chrome.runtime.onSuspend.addListener(() => { flushBuffers(); });
+}
+
+// Global "extension is creating tabs" guard (restores, reopen). Automation
+// such as domain budget skips enforcement while it is active.
+let restoreGuardCount = 0;
+let restoreGuardUntil = 0;
+async function withRestoreGuard(fn) {
+  restoreGuardCount += 1;
+  try {
+    return await fn();
+  } finally {
+    restoreGuardCount = Math.max(0, restoreGuardCount - 1);
+    restoreGuardUntil = Date.now() + 3000;
+  }
+}
+function isRestoreActive() {
+  return restoreGuardCount > 0 || Date.now() < restoreGuardUntil;
+}
+
 const ACTION_ICON_PATHS = {
   16: "icons/icon-16.png",
   48: "icons/icon-48.png",
@@ -76,6 +161,7 @@ async function refreshSettingsCache() {
   await migrateCleanupSettings();
   await refreshI18n();
   await normalizeLocalizedDefaults();
+  settingsLoaded = true;
 }
 
 async function migrateCleanupSettings() {
@@ -157,15 +243,11 @@ function isSuppressed(tabId) {
 
 async function incrementAnalytics(key, delta = 1) {
   if (!settingsCache.analyticsEnabled) return;
-  try {
-    const data = await chrome.storage.local.get({ [ANALYTICS_KEY]: {} });
-    const analytics = data[ANALYTICS_KEY] || {};
-    analytics[key] = (analytics[key] || 0) + delta;
-    analytics.updatedAt = Date.now();
-    await chrome.storage.local.set({ [ANALYTICS_KEY]: analytics });
-  } catch (err) {
-    log("analytics:increment-error", err);
-  }
+  if (typeof key !== "string" || !key) return;
+  const d = Number(delta);
+  if (!Number.isFinite(d)) return;
+  analyticsBuffer[key] = (analyticsBuffer[key] || 0) + d;
+  if (!analyticsFlushTimer) analyticsFlushTimer = setTimeout(flushAnalytics, BUFFER_FLUSH_MS);
 }
 
 function getDateKey(timestamp = Date.now()) {
@@ -286,14 +368,14 @@ async function computeAnalyticsSnapshot() {
 
 async function upsertAnalyticsHistory(snapshot) {
   if (!settingsCache.analyticsEnabled) return;
-  const data = await chrome.storage.local.get({ [ANALYTICS_HISTORY_KEY]: [] });
-  const history = Array.isArray(data[ANALYTICS_HISTORY_KEY]) ? data[ANALYTICS_HISTORY_KEY] : [];
-  const key = snapshot.dateLocal || snapshot.date;
-  const next = history.filter((entry) => (entry.dateLocal || entry.date) !== key);
-  next.push(snapshot);
-  next.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
-  const trimmed = next.slice(-60);
-  await chrome.storage.local.set({ [ANALYTICS_HISTORY_KEY]: trimmed });
+  await updateStorageKey(ANALYTICS_HISTORY_KEY, (cur) => {
+    const history = Array.isArray(cur) ? cur : [];
+    const key = snapshot.dateLocal || snapshot.date;
+    const next = history.filter((entry) => (entry.dateLocal || entry.date) !== key);
+    next.push(snapshot);
+    next.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+    return next.slice(-60);
+  }, []);
 }
 
 async function ensureDailySnapshot() {
@@ -343,7 +425,8 @@ async function handleFocusExisting(tab) {
   await focusExistingTab(target);
 
   markRecent(recentlyHandledTabs, tab.id, 3000);
-  try { chrome.tabs.remove(tab.id); } catch (err) { log("focusExisting:remove-error", err); }
+  markRecent(recentlyHandledTabs, target.id, 3000);
+  await closeTabsRecorded([tab], "focusExisting");
   incrementAnalytics("focusExisting");
   return true;
 }
@@ -361,17 +444,23 @@ async function handleDuplicateNavigation(tab) {
   const tabs = await tabsQuery({});
   const matches = tabs.filter((candidate) => {
     if (candidate.id === tab.id) return false;
+    // Never match a tab already handled (being closed) in this batch, or
+    // both copies could end up closed.
+    if (wasRecentlyMarked(recentlyHandledTabs, candidate.id, 3000)) return false;
+    if (!!candidate.incognito !== !!tab.incognito) return false;
     const candidateKey = normalizeUrl(candidate.url || candidate.pendingUrl, settingsCache.duplicatesMatchMode);
     return candidateKey && candidateKey === key;
   });
 
   if (!matches.length) return false;
   if (tab.pinned && !settingsCache.duplicatesAutoCloseIncludePinned) return false;
+  if (tab.audible) return false;
 
   const target = matches.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
   await focusExistingTab(target);
   markRecent(recentlyHandledTabs, tab.id, 3000);
-  try { chrome.tabs.remove(tab.id); } catch (err) { log("duplicateNav:remove-error", err); }
+  markRecent(recentlyHandledTabs, target.id, 3000);
+  await closeTabsRecorded([tab], "duplicateNav");
   incrementAnalytics("duplicatesAutoClosed");
   return true;
 }
@@ -442,7 +531,9 @@ async function runOldTabsGrouping() {
           await updateGroup(groupId, { collapsed: true });
         }
         if (settingsCache.oldTabsDiscard) {
-          chrome.tabs.discard(allTabIds);
+          for (const id of allTabIds) {
+            try { chrome.tabs.discard(id).catch(() => {}); } catch {}
+          }
           incrementAnalytics("oldTabsDiscarded", allTabIds.length);
         }
         incrementAnalytics("oldTabsGrouped", allTabIds.length);
@@ -485,25 +576,26 @@ async function runCloseOldTabs(ruleOverride) {
 
   try {
     const tabs = await tabsQuery({});
-    const ids = [];
+    const candidates = [];
 
     for (const tab of tabs) {
       if (!tab || !tab.id) continue;
       if (!rule.includePinned && tab.pinned) continue;
-      if (tab.active) continue;
+      if (tab.active || tab.audible || tab.incognito) continue;
       if (!tab.lastAccessed || tab.lastAccessed > cutoff) continue;
       const url = tab.url || tab.pendingUrl;
       if (!url || isSkippableUrl(url)) continue;
       const hostname = getHostname(url);
       if (isExcludedDomain(hostname, excludeList)) continue;
-      ids.push(tab.id);
+      candidates.push(tab);
     }
 
-    if (!ids.length) return;
-    chrome.tabs.remove(ids, () => {
-      incrementAnalytics("closeOldTabsClosed", ids.length);
-      log("closeOldTabs:removed", { count: ids.length });
-    });
+    if (!candidates.length) return;
+    const closed = await closeTabsRecorded(candidates, "closeOldTabs");
+    if (closed.length) {
+      incrementAnalytics("closeOldTabsClosed", closed.length);
+      log("closeOldTabs:removed", { count: closed.length });
+    }
   } catch (err) {
     log("closeOldTabs:error", err);
   }
@@ -526,22 +618,23 @@ async function runPerDomainTtlCleanup() {
 
   try {
     const tabs = await tabsQuery({});
-    const ids = [];
+    const candidates = [];
     const now = Date.now();
     for (const tab of tabs) {
       if (!tab || !tab.id) continue;
-      if (tab.active || tab.pinned || tab.audible) continue;
+      if (tab.active || tab.pinned || tab.audible || tab.incognito) continue;
       const ttlHours = lookupDomainTtlHours(tab, weights);
       if (ttlHours == null) continue;
       const last = tab.lastAccessed || 0;
       if (now - last < ttlHours * 3600 * 1000) continue;
-      ids.push(tab.id);
+      candidates.push(tab);
     }
-    if (!ids.length) return;
-    chrome.tabs.remove(ids, () => {
-      incrementAnalytics("perDomainTtlClosed", ids.length);
-      logActivity("perDomainTtl:close", { count: ids.length });
-    });
+    if (!candidates.length) return;
+    const closed = await closeTabsRecorded(candidates, "perDomainTtl");
+    if (closed.length) {
+      incrementAnalytics("perDomainTtlClosed", closed.length);
+      logActivity("perDomainTtl:close", { count: closed.length });
+    }
   } catch (err) {
     log("perDomainTtl:error", err);
   }
@@ -643,9 +736,18 @@ async function sortUngroupedTabsByDomain() {
       // Move tabs to match sorted order
       // Find the first index of ungrouped tabs to anchor moves
       const startIndex = ungrouped.reduce((min, t) => Math.min(min, t.index), Infinity);
-      for (let i = 0; i < sorted.length; i++) {
-        await new Promise((r) => chrome.tabs.move(sorted[i].id, { index: startIndex + i }, r));
-      }
+      // Skip the leading run that is already in place, then move the rest in
+      // one batched call (consecutive indices, in the given order).
+      let skip = 0;
+      while (skip < sorted.length &&
+             sorted[skip].id === ungrouped[skip].id &&
+             ungrouped[skip].index === startIndex + skip) skip += 1;
+      const rest = sorted.slice(skip).map((t) => t.id);
+      if (!rest.length) continue;
+      await new Promise((r) => chrome.tabs.move(rest, { index: startIndex + skip }, () => {
+        if (chrome.runtime.lastError) log("autoSortByDomain:move-error", chrome.runtime.lastError.message);
+        r();
+      }));
     }
   } catch (err) {
     log("autoSortByDomain:error", err);
@@ -668,7 +770,17 @@ async function getSnoozes() {
 }
 
 async function setSnoozes(list) {
-  await chrome.storage.local.set({ [SNOOZE_KEY]: list });
+  await updateStorageKey(SNOOZE_KEY, () => list, []);
+}
+
+function addSnooze(snooze) {
+  return updateStorageKey(SNOOZE_KEY, (cur) => [snooze, ...(Array.isArray(cur) ? cur : [])], []);
+}
+
+function removeSnoozes(ids) {
+  const set = new Set(ids);
+  return updateStorageKey(SNOOZE_KEY, (cur) =>
+    (Array.isArray(cur) ? cur : []).filter((item) => !set.has(item.id)), []);
 }
 
 async function scheduleSnoozeAlarmIfNeeded() {
@@ -677,7 +789,7 @@ async function scheduleSnoozeAlarmIfNeeded() {
     chrome.alarms.clear(SNOOZE_ALARM);
     return;
   }
-  chrome.alarms.create(SNOOZE_ALARM, { periodInMinutes: 15 });
+  await ensureAlarm(SNOOZE_ALARM, 15);
 }
 
 async function createSnoozeFromTab(hours) {
@@ -697,9 +809,8 @@ async function createSnoozeFromTab(hours) {
       groupTitle: null, groupColor: null, groupCollapsed: false, active: true
     }]
   };
-  const snoozes = await getSnoozes();
-  await setSnoozes([snooze, ...snoozes]);
-  try { chrome.tabs.remove(tab.id); } catch (err) { log("snooze:remove-error", err); }
+  await addSnooze(snooze);
+  try { chrome.tabs.remove(tab.id).catch((err) => log("snooze:remove-error", err)); } catch (err) { log("snooze:remove-error", err); }
   incrementAnalytics("snoozed", 1);
   scheduleSnoozeAlarmIfNeeded();
   return snooze;
@@ -736,9 +847,8 @@ async function createSnoozeFromWindow(hours) {
     windowId: tabs[0].windowId,
     tabs: payload
   };
-  const snoozes = await getSnoozes();
-  await setSnoozes([snooze, ...snoozes]);
-  try { chrome.tabs.remove(tabIdsToClose); } catch (err) { log("snooze:remove-error", err); }
+  await addSnooze(snooze);
+  try { chrome.tabs.remove(tabIdsToClose).catch((err) => log("snooze:remove-error", err)); } catch (err) { log("snooze:remove-error", err); }
   incrementAnalytics("snoozed", payload.length);
   scheduleSnoozeAlarmIfNeeded();
   return snooze;
@@ -763,6 +873,11 @@ function getLastFocusedWindow() {
 }
 
 async function restoreSnooze(snooze) {
+  await flushBuffers();
+  return withRestoreGuard(() => restoreSnoozeInner(snooze));
+}
+
+async function restoreSnoozeInner(snooze) {
   if (!snooze || !Array.isArray(snooze.tabs) || !snooze.tabs.length) return;
 
   let targetWindow = await getWindow(snooze.windowId);
@@ -779,6 +894,7 @@ async function restoreSnooze(snooze) {
   if (!windowId) {
     const first = tabs[0];
     const win = await createWindow({ url: first.url, focused: true });
+    if (!win) return;
     windowId = win.id;
     if (win.tabs && win.tabs[0]) {
       createdItems.push({ info: first, tab: win.tabs[0] });
@@ -797,8 +913,10 @@ async function restoreSnooze(snooze) {
       const created = await createTab({
         windowId, url: firstInfo.url, active: !!firstInfo.active, pinned: !!firstInfo.pinned
       });
-      createdItems.push({ info: firstInfo, tab: created });
-      suppressTabs([created.id]);
+      if (created && created.id) {
+        createdItems.push({ info: firstInfo, tab: created });
+        suppressTabs([created.id]);
+      }
     } catch (err) {
       log("snooze:first-tab-error", err);
     }
@@ -810,8 +928,10 @@ async function restoreSnooze(snooze) {
       const created = await createTab({
         windowId, url: info.url, active: false, pinned: !!info.pinned
       });
-      createdItems.push({ info, tab: created });
-      suppressTabs([created.id]);
+      if (created && created.id) {
+        createdItems.push({ info, tab: created });
+        suppressTabs([created.id]);
+      }
     } catch (err) {
       log("snooze:restore-tab-failed", { url: info.url, error: err });
     }
@@ -853,19 +973,30 @@ async function restoreSnooze(snooze) {
   incrementAnalytics("snoozeRestored", tabs.length);
 }
 
+const restoringSnoozeIds = new Set();
+
 async function restoreDueSnoozes() {
   const snoozes = await getSnoozes();
   if (!snoozes.length) return;
   const now = Date.now();
-  const due = snoozes.filter((item) => item.restoreAt && item.restoreAt <= now);
-  const remaining = snoozes.filter((item) => !item.restoreAt || item.restoreAt > now);
+  const due = snoozes.filter((item) => item.restoreAt && item.restoreAt <= now && !restoringSnoozeIds.has(item.id));
 
+  const restoredIds = [];
   for (const item of due) {
-    await restoreSnooze(item);
+    restoringSnoozeIds.add(item.id);
+    try {
+      await restoreSnooze(item);
+      restoredIds.push(item.id);
+    } catch (err) {
+      log("snooze:restore-error", err);
+    } finally {
+      restoringSnoozeIds.delete(item.id);
+    }
   }
 
-  await setSnoozes(remaining);
-  scheduleSnoozeAlarmIfNeeded();
+  // Re-read under the mutex: snoozes created/deleted meanwhile are kept.
+  if (restoredIds.length) await removeSnoozes(restoredIds);
+  await scheduleSnoozeAlarmIfNeeded();
 }
 
 async function applyRulesToAllTabs() {
@@ -879,7 +1010,15 @@ async function applyRulesToAllTabs() {
 
 async function enforceDomainBudget(tab) {
   if (!settingsCache.featureDomainBudget) return;
-  const url = tab.url || tab.pendingUrl;
+  if (!tab || tab.incognito) return;
+  // Give extension-driven creations time to register suppression / the
+  // restore guard before judging the tab, and re-read its final URL.
+  await new Promise((r) => setTimeout(r, 1500));
+  if (isRestoreActive() || isSuppressed(tab.id)) return;
+  let current = null;
+  try { current = await chrome.tabs.get(tab.id); } catch { return; }
+  if (!current) return;
+  const url = current.url || current.pendingUrl;
   if (!url || isSkippableUrl(url)) return;
   const domain = getDomainFromUrl(url, { collapseSubdomains: settingsCache.collapseSubdomains });
   const budgets = settingsCache.domainBudgets || {};
@@ -888,6 +1027,7 @@ async function enforceDomainBudget(tab) {
 
   const allTabs = await tabsQuery({});
   const domainTabs = allTabs.filter((t) => {
+    if (t.incognito) return false;
     const u = t.url || t.pendingUrl;
     return u && getDomainFromUrl(u, { collapseSubdomains: settingsCache.collapseSubdomains }) === domain;
   });
@@ -895,15 +1035,16 @@ async function enforceDomainBudget(tab) {
   if (domainTabs.length <= limit) return;
 
   const sorted = domainTabs
-    .filter((t) => t.id !== tab.id && !t.active && !t.pinned)
+    .filter((t) => t.id !== tab.id && !t.active && !t.pinned && !t.audible &&
+      !isSuppressed(t.id) && !wasRecentlyMarked(recentlyCreatedTabs, t.id, 15000))
     .sort((a, b) => (a.lastAccessed || 0) - (b.lastAccessed || 0));
 
   const excess = domainTabs.length - limit;
-  const toClose = sorted.slice(0, excess).map((t) => t.id);
-  if (toClose.length) {
-    try { chrome.tabs.remove(toClose); } catch (err) { log("domainBudget:error", err); }
-    logActivity("domainBudget", { domain, closed: toClose.length });
-    incrementAnalytics("domainBudgetClosed", toClose.length);
+  const victims = sorted.slice(0, excess);
+  if (victims.length) {
+    const closed = await closeTabsRecorded(victims, "domainBudget");
+    logActivity("domainBudget", { domain, closed: closed.length });
+    incrementAnalytics("domainBudgetClosed", closed.length);
   }
 }
 
@@ -916,89 +1057,191 @@ async function getReadingQueue() {
 
 async function addToReadingQueue(url, title) {
   if (!settingsCache.featureReadingQueue) return null;
-  const queue = await getReadingQueue();
   const item = { id: String(Date.now()), url, title: title || url, addedAt: Date.now() };
-  queue.unshift(item);
-  await chrome.storage.local.set({ [READING_QUEUE_KEY]: queue.slice(0, 200) });
+  await updateStorageKey(READING_QUEUE_KEY, (cur) => {
+    const queue = Array.isArray(cur) ? cur : [];
+    queue.unshift(item);
+    return queue.slice(0, 200);
+  }, []);
   logActivity("readingQueue:add", { url, title });
   return item;
 }
 
 async function removeFromReadingQueue(itemId) {
-  const queue = await getReadingQueue();
-  const filtered = queue.filter((item) => item.id !== itemId);
-  await chrome.storage.local.set({ [READING_QUEUE_KEY]: filtered });
+  await updateStorageKey(READING_QUEUE_KEY, (cur) =>
+    (Array.isArray(cur) ? cur : []).filter((item) => item.id !== itemId), []);
 }
 
 /* ── Feature 5: Closed Tab History ── */
 
-async function recordClosedTab(tabId, removeInfo) {
-  if (!settingsCache.featureClosedHistory) return;
+// tabId -> { url, title, favIconUrl, windowId, incognito, pinned }.
+// Kept in memory and mirrored to chrome.storage.session so it survives MV3
+// service-worker termination (the old in-memory 30s cache missed most closes).
+const TAB_CACHE_KEY = "tabulaTabCache";
+const tabInfoCache = new Map();
+let tabInfoLoaded = null;
+let tabInfoPersistTimer = null;
+const recordedClosedTabs = new Map();
+
+function loadTabInfoCache() {
+  if (!tabInfoLoaded) {
+    tabInfoLoaded = (async () => {
+      try {
+        if (!chrome.storage.session) return;
+        const data = await chrome.storage.session.get({ [TAB_CACHE_KEY]: {} });
+        for (const [id, info] of Object.entries(data[TAB_CACHE_KEY] || {})) {
+          const n = Number(id);
+          if (!tabInfoCache.has(n) && info && typeof info === "object") tabInfoCache.set(n, info);
+        }
+      } catch (err) {
+        log("tabCache:load-error", err);
+      }
+    })();
+  }
+  return tabInfoLoaded;
+}
+
+function scheduleTabCachePersist() {
+  if (tabInfoPersistTimer) return;
+  tabInfoPersistTimer = setTimeout(async () => {
+    tabInfoPersistTimer = null;
+    try {
+      if (!chrome.storage.session) return;
+      await loadTabInfoCache();
+      await chrome.storage.session.set({ [TAB_CACHE_KEY]: Object.fromEntries(tabInfoCache) });
+    } catch (err) {
+      log("tabCache:persist-error", err);
+    }
+  }, 500);
+}
+
+function cacheTabForClosure(tab) {
+  if (!tab || !tab.id) return;
+  const prev = tabInfoCache.get(tab.id) || {};
+  tabInfoCache.set(tab.id, {
+    url: String(tab.url || tab.pendingUrl || prev.url || "").slice(0, 2000),
+    title: String(tab.title || prev.title || "").slice(0, 300),
+    favIconUrl: (tab.favIconUrl && tab.favIconUrl.length < 500) ? tab.favIconUrl : (prev.favIconUrl || ""),
+    windowId: tab.windowId,
+    incognito: !!tab.incognito,
+    pinned: !!tab.pinned
+  });
+  scheduleTabCachePersist();
+}
+
+async function warmTabCache() {
   try {
-    const data = await chrome.storage.local.get({ [CLOSED_HISTORY_KEY]: [] });
-    const history = Array.isArray(data[CLOSED_HISTORY_KEY]) ? data[CLOSED_HISTORY_KEY] : [];
-    // We get tab info from the onRemoved event's limited data + stored cache
-    const entry = {
-      id: String(Date.now()),
+    await loadTabInfoCache();
+    const tabs = await tabsQuery({});
+    let added = false;
+    for (const tab of tabs) {
+      if (tab && tab.id && !tabInfoCache.has(tab.id)) { cacheTabForClosure(tab); added = true; }
+    }
+    if (added) scheduleTabCachePersist();
+  } catch (err) {
+    log("tabCache:warm-error", err);
+  }
+}
+
+function addClosedHistoryEntries(entries) {
+  if (!entries.length) return Promise.resolve();
+  return updateStorageKey(CLOSED_HISTORY_KEY, (cur) => {
+    const history = Array.isArray(cur) ? cur : [];
+    return entries.concat(history).slice(0, 100);
+  }, []);
+}
+
+// onRemoved path: records closes the extension did not record itself
+// (user closes, window closes, other extensions).
+async function recordClosedTab(tabId, removeInfo) {
+  await loadTabInfoCache();
+  const info = tabInfoCache.get(tabId);
+  tabInfoCache.delete(tabId);
+  scheduleTabCachePersist();
+  if (wasRecentlyMarked(recordedClosedTabs, tabId, 30000)) {
+    recordedClosedTabs.delete(tabId);
+    return;
+  }
+  if (!settingsCache.featureClosedHistory) return;
+  if (!info || !info.url || info.incognito) return;
+  try {
+    await addClosedHistoryEntries([{
+      id: `${Date.now()}-${tabId}`,
       tabId,
-      windowId: removeInfo.windowId,
+      windowId: removeInfo ? removeInfo.windowId : info.windowId,
       closedAt: Date.now(),
-      url: closedTabCache.get(tabId)?.url || "",
-      title: closedTabCache.get(tabId)?.title || ""
-    };
-    if (!entry.url) return;
-    history.unshift(entry);
-    await chrome.storage.local.set({ [CLOSED_HISTORY_KEY]: history.slice(0, 100) });
-    closedTabCache.delete(tabId);
+      url: info.url,
+      title: info.title || ""
+    }]);
   } catch (err) {
     log("closedHistory:error", err);
   }
 }
 
-const closedTabCache = new Map();
-
-function cacheTabForClosure(tab) {
-  if (!tab || !tab.id) return;
-  closedTabCache.set(tab.id, { url: tab.url || tab.pendingUrl || "", title: tab.title || "" });
-  setTimeout(() => closedTabCache.delete(tab.id), 30000);
+/**
+ * Single funnel for every automated close: records closed-history entries
+ * BEFORE calling chrome.tabs.remove, then removes tabs one by one so a
+ * single already-gone tab does not abort the batch. Returns closed ids.
+ */
+async function closeTabsRecorded(tabs, reason) {
+  const list = (tabs || []).filter((t) => t && t.id != null);
+  if (!list.length) return [];
+  if (settingsCache.featureClosedHistory) {
+    const now = Date.now();
+    const entries = [];
+    for (const t of list) {
+      const cached = tabInfoCache.get(t.id) || {};
+      const url = t.url || t.pendingUrl || cached.url || "";
+      if (!url || t.incognito || cached.incognito) continue;
+      entries.push({
+        id: `${now}-${t.id}`,
+        tabId: t.id,
+        windowId: t.windowId,
+        closedAt: now,
+        url,
+        title: t.title || cached.title || ""
+      });
+      markRecent(recordedClosedTabs, t.id, 30000);
+    }
+    try { await addClosedHistoryEntries(entries); } catch (err) { log("closedHistory:error", err); }
+  }
+  const closed = [];
+  await Promise.all(list.map(async (t) => {
+    try {
+      await chrome.tabs.remove(t.id);
+      closed.push(t.id);
+    } catch (err) {
+      log("closeTabs:remove-error", { reason, tabId: t.id, error: String((err && err.message) || err) });
+    }
+  }));
+  return closed;
 }
 
 /* ── Feature 6: Activity Log ── */
 
-async function logActivity(action, details) {
+function logActivity(action, details) {
   if (!settingsCache.featureActivityLog) return;
-  try {
-    const data = await chrome.storage.local.get({ [ACTIVITY_LOG_KEY]: [] });
-    const actLog = Array.isArray(data[ACTIVITY_LOG_KEY]) ? data[ACTIVITY_LOG_KEY] : [];
-    actLog.unshift({ action, details, timestamp: Date.now() });
-    await chrome.storage.local.set({ [ACTIVITY_LOG_KEY]: actLog.slice(0, 1000) });
-  } catch (err) {
-    log("activityLog:error", err);
-  }
+  activityBuffer.push({ action, details, timestamp: Date.now() });
+  if (!activityFlushTimer) activityFlushTimer = setTimeout(flushActivity, BUFFER_FLUSH_MS);
 }
 
 /* ── Feature 7: Pinned Tab Guardian ── */
 
-const pinnedStateCache = new Map();
-
-function trackPinnedState(tab) {
-  if (!tab || !tab.id) return;
-  pinnedStateCache.set(tab.id, !!tab.pinned);
-}
-
-async function checkPinnedGuardian(tabId, changeInfo, tab) {
+// `wasPinned` is the state recorded BEFORE this update was cached (the
+// caller reads it first; previously the cache was overwritten first so the
+// guardian never fired). Persisted via the tab info cache (session storage).
+async function checkPinnedGuardian(tabId, changeInfo, tab, wasPinned) {
   if (!settingsCache.featurePinnedGuardian) return;
-  if (changeInfo.pinned === undefined) return;
-  const wasPinned = pinnedStateCache.get(tabId);
-  pinnedStateCache.set(tabId, !!changeInfo.pinned);
-  if (wasPinned === true && changeInfo.pinned === false) {
-    // Tab was unpinned — re-pin it and log
-    try {
-      await updateTab(tabId, { pinned: true });
-      logActivity("pinnedGuardian:repin", { tabId, url: tab.url || tab.pendingUrl });
-    } catch (err) {
-      log("pinnedGuardian:error", err);
-    }
+  if (changeInfo.pinned !== false) return;
+  if (wasPinned !== true) return;
+  // Tab was unpinned — re-pin it and log
+  try {
+    await updateTab(tabId, { pinned: true });
+    const cached = tabInfoCache.get(tabId);
+    if (cached) { cached.pinned = true; scheduleTabCachePersist(); }
+    logActivity("pinnedGuardian:repin", { tabId, url: tab.url || tab.pendingUrl });
+  } catch (err) {
+    log("pinnedGuardian:error", err);
   }
 }
 
@@ -1014,14 +1257,15 @@ async function recordHeatmapEvent() {
     const day = now.getDay();
     const hour = now.getHours();
     const dateKey = getDateKeyFromDate(now);
-    const data = await chrome.storage.local.get({ [HEATMAP_KEY]: {} });
-    const heatmap = normalizeHeatmapData(data[HEATMAP_KEY]);
-    const dayMap = heatmap.byDate[dateKey] || {};
     const key = `${day}:${hour}`;
-    dayMap[key] = (dayMap[key] || 0) + 1;
-    heatmap.byDate[dateKey] = dayMap;
-    heatmap.updatedAt = Date.now();
-    await chrome.storage.local.set({ [HEATMAP_KEY]: heatmap });
+    await updateStorageKey(HEATMAP_KEY, (cur) => {
+      const heatmap = normalizeHeatmapData(cur);
+      const dayMap = heatmap.byDate[dateKey] || {};
+      dayMap[key] = (dayMap[key] || 0) + 1;
+      heatmap.byDate[dateKey] = dayMap;
+      heatmap.updatedAt = Date.now();
+      return heatmap;
+    }, {});
   } catch (err) {
     log("heatmap:error", err);
   }
@@ -1112,7 +1356,7 @@ async function computeSuggestions() {
  */
 function isLocalOrIpHost(host) {
   if (!host || typeof host !== "string") return false;
-  const h = host.toLowerCase();
+  const h = host.toLowerCase().replace(/^\[|\]$/g, "");
   if (h === "localhost" || h === "localhost.localdomain") return true;
   if (h.endsWith(".local")) return true;
   // IPv4 literal: four 0-255 dotted decimals.
@@ -1136,14 +1380,16 @@ async function closeLocalAndIpHostTabs() {
     try { host = new URL(url).hostname; } catch { continue; }
     if (!isLocalOrIpHost(host)) continue;
     if (t.pinned) { skippedPinned.push(t.id); continue; }
-    toClose.push(t.id);
+    toClose.push(t);
   }
+  let closedCount = 0;
   if (toClose.length) {
-    await chrome.tabs.remove(toClose);
-    incrementAnalytics("localhostTabsClosed", toClose.length);
-    logActivity("close-localhost", { closed: toClose.length, skippedPinned: skippedPinned.length });
+    const closed = await closeTabsRecorded(toClose, "close-localhost");
+    closedCount = closed.length;
+    incrementAnalytics("localhostTabsClosed", closedCount);
+    logActivity("close-localhost", { closed: closedCount, skippedPinned: skippedPinned.length });
   }
-  return { closed: toClose.length, skippedPinned: skippedPinned.length };
+  return { closed: closedCount, skippedPinned: skippedPinned.length };
 }
 
 /**
@@ -1158,10 +1404,27 @@ async function importSettingsSnapshot(snapshot) {
     return { ok: false, error: "snapshot must be a plain object" };
   }
   try {
-    await chrome.storage.local.set(snapshot);
-    await refreshSettingsCache();
+    if (JSON.stringify(snapshot).length > 5000000) {
+      return { ok: false, error: "snapshot too large" };
+    }
+  } catch {
+    return { ok: false, error: "snapshot is not serializable" };
+  }
+  try {
+    let clean = snapshot;
+    let rejected;
+    if (typeof sanitizeImportSnapshot === "function") {
+      const result = sanitizeImportSnapshot(snapshot) || {};
+      clean = result.snapshot;
+      rejected = result.rejected;
+      if (!clean || typeof clean !== "object" || Array.isArray(clean)) {
+        return { ok: false, error: "snapshot rejected", rejected };
+      }
+    }
+    await chrome.storage.local.set(clean);
+    await reloadSettings();
     await refreshSchedules();
-    return { ok: true, keys: Object.keys(snapshot).length };
+    return { ok: true, keys: Object.keys(clean).length, rejected };
   } catch (err) {
     return { ok: false, error: String((err && err.message) || err) };
   }
@@ -1223,7 +1486,7 @@ async function hibernationCheck() {
   // with a stale (or default-empty) settings cache. Re-read first so the
   // hibernation pass uses the user's current thresholds, not whatever was
   // resident when the worker started.
-  await refreshSettingsCache();
+  await reloadSettings();
   if (!settingsCache.featureSmartHibernate) return;
 
   const memInfo = await getMemoryPressure();
@@ -1233,6 +1496,7 @@ async function hibernationCheck() {
   const minAge = (settingsCache.hibernateMinAgeMinutes || 30) * 60 * 1000;
   const candidates = tabs.filter(t =>
     isWebUrl(t.url || t.pendingUrl) && !t.active && !t.pinned && !t.audible && !t.discarded &&
+    t.autoDiscardable !== false &&
     (Date.now() - (t.lastAccessed || 0)) >= minAge
   );
   if (!candidates.length) return;
@@ -1254,6 +1518,7 @@ async function hibernationCheck() {
   const attempted = toDiscard.length;
   const succeeded = [];
   const refusalCounts = {};
+  await flushBuffers();
   for (const { tab } of toDiscard) {
     try {
       await chrome.tabs.discard(tab.id);
@@ -1280,11 +1545,12 @@ async function hibernationCheck() {
   }
 
   if (succeeded.length) {
-    const data = await chrome.storage.local.get({ [HIBERNATE_LOG_KEY]: [] });
-    const log = data[HIBERNATE_LOG_KEY] || [];
-    log.push(...succeeded);
-    if (log.length > 100) log.splice(0, log.length - 100);
-    await chrome.storage.local.set({ [HIBERNATE_LOG_KEY]: log });
+    await updateStorageKey(HIBERNATE_LOG_KEY, (cur) => {
+      const entries = Array.isArray(cur) ? cur : [];
+      entries.push(...succeeded);
+      if (entries.length > 100) entries.splice(0, entries.length - 100);
+      return entries;
+    }, []);
   }
 
   // User-visible feedback when a critical/high cycle actually frees tabs.
@@ -1309,8 +1575,8 @@ async function hibernationCheck() {
 }
 
 function scheduleHibernation(enabled) {
-  if (!enabled) { chrome.alarms.clear(HIBERNATE_ALARM); return; }
-  chrome.alarms.create(HIBERNATE_ALARM, { periodInMinutes: 5 });
+  if (!enabled) { chrome.alarms.clear(HIBERNATE_ALARM); return Promise.resolve(); }
+  return ensureAlarm(HIBERNATE_ALARM, 5);
 }
 
 /* ── Feature 12: Dependency Graph ── */
@@ -1357,9 +1623,11 @@ async function saveWorkspace(name) {
   });
 
   const workspace = { id: String(Date.now()), name, tabs: tabData, savedAt: Date.now() };
-  const workspaces = await getWorkspaces();
-  workspaces.unshift(workspace);
-  await chrome.storage.local.set({ [WORKSPACES_KEY]: workspaces.slice(0, 20) });
+  await updateStorageKey(WORKSPACES_KEY, (cur) => {
+    const workspaces = Array.isArray(cur) ? cur : [];
+    workspaces.unshift(workspace);
+    return workspaces.slice(0, 20);
+  }, []);
   logActivity("workspace:save", { name, tabCount: tabData.length });
   return workspace;
 }
@@ -1367,13 +1635,18 @@ async function saveWorkspace(name) {
 async function restoreWorkspace(workspaceId) {
   const workspaces = await getWorkspaces();
   const ws = workspaces.find((w) => w.id === workspaceId);
-  if (!ws || !ws.tabs.length) return false;
+  if (!ws || !Array.isArray(ws.tabs) || !ws.tabs.length) return false;
+  return withRestoreGuard(() => restoreWorkspaceInner(ws));
+}
 
+async function restoreWorkspaceInner(ws) {
   const win = await createWindow({ url: ws.tabs[0].url, focused: true });
+  if (!win) return false;
   const windowId = win.id;
   const createdTabs = [];
 
   if (win.tabs?.[0]) {
+    suppressTabs([win.tabs[0].id]);
     createdTabs.push({ info: ws.tabs[0], tab: win.tabs[0] });
     if (ws.tabs[0].pinned) try { await updateTab(win.tabs[0].id, { pinned: true }); } catch {}
   }
@@ -1381,7 +1654,10 @@ async function restoreWorkspace(workspaceId) {
   for (let i = 1; i < ws.tabs.length; i++) {
     try {
       const created = await createTab({ windowId, url: ws.tabs[i].url, pinned: !!ws.tabs[i].pinned });
-      createdTabs.push({ info: ws.tabs[i], tab: created });
+      if (created && created.id) {
+        suppressTabs([created.id]);
+        createdTabs.push({ info: ws.tabs[i], tab: created });
+      }
     } catch {}
   }
 
@@ -1407,8 +1683,8 @@ async function restoreWorkspace(workspaceId) {
 }
 
 async function deleteWorkspace(workspaceId) {
-  const workspaces = await getWorkspaces();
-  await chrome.storage.local.set({ [WORKSPACES_KEY]: workspaces.filter((w) => w.id !== workspaceId) });
+  await updateStorageKey(WORKSPACES_KEY, (cur) =>
+    (Array.isArray(cur) ? cur : []).filter((w) => w.id !== workspaceId), []);
 }
 
 /* ── Feature 14: Window Profiles ── */
@@ -1424,9 +1700,11 @@ async function saveWindowProfile(name) {
     left: w.left, top: w.top, width: w.width, height: w.height, state: w.state
   }));
   const profile = { id: String(Date.now()), name, windows: profileWindows, savedAt: Date.now() };
-  const profiles = await getWindowProfiles();
-  profiles.unshift(profile);
-  await chrome.storage.local.set({ [WINDOW_PROFILES_KEY]: profiles.slice(0, 10) });
+  await updateStorageKey(WINDOW_PROFILES_KEY, (cur) => {
+    const profiles = Array.isArray(cur) ? cur : [];
+    profiles.unshift(profile);
+    return profiles.slice(0, 10);
+  }, []);
   logActivity("windowProfile:save", { name });
   return profile;
 }
@@ -1461,19 +1739,18 @@ async function recordVisitPattern(url) {
     const now = new Date();
     const hour = now.getHours();
     const day = now.getDay();
-    const data = await chrome.storage.local.get({ [PRELOAD_PATTERNS_KEY]: {} });
-    const patterns = data[PRELOAD_PATTERNS_KEY] || {};
     const key = `${normalized}::${day}::${hour}`;
-    patterns[key] = (patterns[key] || 0) + 1;
-    // Eviction: cap at 2000 entries
-    const entries = Object.entries(patterns);
-    if (entries.length > 2000) {
-      entries.sort((a, b) => a[1] - b[1]);
-      const trimmed = Object.fromEntries(entries.slice(entries.length - 1500));
-      await chrome.storage.local.set({ [PRELOAD_PATTERNS_KEY]: trimmed });
-    } else {
-      await chrome.storage.local.set({ [PRELOAD_PATTERNS_KEY]: patterns });
-    }
+    await updateStorageKey(PRELOAD_PATTERNS_KEY, (cur) => {
+      const patterns = cur && typeof cur === "object" && !Array.isArray(cur) ? cur : {};
+      patterns[key] = (patterns[key] || 0) + 1;
+      // Eviction: cap at 2000 entries
+      const entries = Object.entries(patterns);
+      if (entries.length > 2000) {
+        entries.sort((a, b) => a[1] - b[1]);
+        return Object.fromEntries(entries.slice(entries.length - 1500));
+      }
+      return patterns;
+    }, {});
   } catch {}
 }
 
@@ -1499,23 +1776,45 @@ async function getPredictedTabs() {
   return suggestions.sort((a, b) => b.count - a.count).slice(0, maxUrls + 2);
 }
 
+async function hasAllUrlsPermission() {
+  try {
+    return !!(await chrome.permissions.contains({ origins: ["<all_urls>"] }));
+  } catch {
+    return false;
+  }
+}
+
 async function injectSpeculationRules() {
   if (!settingsCache.featurePredictivePreload) return 0;
   try {
     const state = await new Promise(r => chrome.idle.queryState(5, r));
     if (state !== "idle" && state !== "active") return 0;
+    // Injection needs host access; without it executeScript fails silently.
+    if (!(await hasAllUrlsPermission())) {
+      log("predictivePreload:skipped-no-host-permission");
+      return 0;
+    }
     const predictions = await getPredictedTabs();
     if (!predictions.length) return 0;
+
+    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!activeTab || !isWebUrl(activeTab.url) || activeTab.incognito) return 0;
+    // Only same-origin predictions are written into the page DOM; otherwise
+    // the page (or its scripts) could read the user's browsing patterns.
+    let activeOrigin = "";
+    try { activeOrigin = new URL(activeTab.url).origin; } catch { return 0; }
+    const sameOrigin = predictions.filter((p) => {
+      try { return new URL(p.url).origin === activeOrigin; } catch { return false; }
+    });
+    if (!sameOrigin.length) return 0;
+
     const maxUrls = settingsCache.preloadMaxUrls || 3;
-    const prerender = predictions.filter(p => p.confidence === "high").map(p => p.url).slice(0, maxUrls);
-    const prefetch = predictions.filter(p => p.confidence === "medium").map(p => p.url).slice(0, maxUrls);
+    const prerender = sameOrigin.filter(p => p.confidence === "high").map(p => p.url).slice(0, maxUrls);
+    const prefetch = sameOrigin.filter(p => p.confidence === "medium").map(p => p.url).slice(0, maxUrls);
     const rules = {};
     if (prerender.length) rules.prerender = [{ source: "list", urls: prerender }];
     if (prefetch.length) rules.prefetch = [{ source: "list", urls: prefetch }];
     if (!rules.prerender && !rules.prefetch) return 0;
-
-    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!activeTab || !isWebUrl(activeTab.url)) return 0;
 
     await chrome.scripting.executeScript({
       target: { tabId: activeTab.id },
@@ -1658,7 +1957,11 @@ async function summarizeTab(tabId) {
     // Check Summarizer API
     if (typeof self.ai === "undefined" || !self.ai?.summarizer) return null;
 
-    // Extract page text
+    // Extract page text (requires optional host permission)
+    if (!(await hasAllUrlsPermission())) {
+      log("tabSummary:skipped-no-host-permission");
+      return null;
+    }
     let text = "";
     try {
       const results = await chrome.scripting.executeScript({
@@ -1792,19 +2095,31 @@ async function getCurrentSplitPair() {
 
 /* ── Alarm scheduling ── */
 
-function scheduleCloseOldTabs(enabled) {
+// Only (re)create an alarm when missing or its period changed; re-creating on
+// every startup/settings change would reset the 24h timer indefinitely.
+async function ensureAlarm(name, periodInMinutes) {
+  try {
+    const existing = await chrome.alarms.get(name);
+    if (existing && existing.periodInMinutes === periodInMinutes) return;
+    await chrome.alarms.create(name, { periodInMinutes });
+  } catch (err) {
+    log("alarms:ensure-error", { name, error: err });
+  }
+}
+
+async function scheduleCloseOldTabs(enabled) {
   if (!enabled) { chrome.alarms.clear(CLOSE_OLD_TABS_ALARM); return; }
-  chrome.alarms.create(CLOSE_OLD_TABS_ALARM, { periodInMinutes: 1440 });
+  await ensureAlarm(CLOSE_OLD_TABS_ALARM, 1440);
 }
 
-function scheduleOldTabs(enabled) {
+async function scheduleOldTabs(enabled) {
   if (!enabled) { chrome.alarms.clear(OLD_TABS_ALARM); return; }
-  chrome.alarms.create(OLD_TABS_ALARM, { periodInMinutes: 1440 });
+  await ensureAlarm(OLD_TABS_ALARM, 1440);
 }
 
-function scheduleAnalytics(enabled) {
+async function scheduleAnalytics(enabled) {
   if (!enabled) { chrome.alarms.clear(ANALYTICS_ALARM); return; }
-  chrome.alarms.create(ANALYTICS_ALARM, { periodInMinutes: 1440 });
+  await ensureAlarm(ANALYTICS_ALARM, 1440);
 }
 
 function scheduleAchievementRefresh() {
@@ -1910,7 +2225,10 @@ function getAchievementById(id) {
 async function notifyAchievementUnlocked(ids) {
   if (!ids || !ids.length) return;
   const names = ids.map((id) => getAchievementDisplayName(getAchievementById(id))).filter(Boolean);
-  chrome.runtime.sendMessage({ type: "achievement:unlocked", achievements: names });
+  try {
+    const p = chrome.runtime.sendMessage({ type: "achievement:unlocked", achievements: names });
+    if (p && typeof p.catch === "function") p.catch(() => {});
+  } catch {}
   if (!chrome.notifications) return;
   const title = names.length === 1 ? t("achievement_unlocked_title") : t("achievement_unlocked_title_plural", names.length);
   const message = names.length === 1
@@ -1968,20 +2286,29 @@ async function refreshAchievements() {
 
 async function refreshSchedules() {
   const closeSettings = getCloseOldTabsSettings();
-  scheduleCloseOldTabs(closeSettings.enabled);
-  scheduleOldTabs(settingsCache.oldTabsEnabled);
-  scheduleSnoozeAlarmIfNeeded();
-  scheduleAnalytics(settingsCache.analyticsEnabled);
-  scheduleHibernation(settingsCache.featureSmartHibernate);
+  await Promise.all([
+    scheduleCloseOldTabs(closeSettings.enabled),
+    scheduleOldTabs(settingsCache.oldTabsEnabled),
+    scheduleSnoozeAlarmIfNeeded(),
+    scheduleAnalytics(settingsCache.analyticsEnabled),
+    scheduleHibernation(settingsCache.featureSmartHibernate)
+  ]);
 }
 
 /* ── Event listeners ── */
 
+async function maybePullSyncedSettings() {
+  await ready();
+  if (settingsCache.featureSettingsSync === true) {
+    await pullSyncableSettingsToLocal();
+  }
+}
+
 chrome.runtime.onInstalled.addListener(async () => {
-  // Pull synced settings BEFORE filling the cache so a fresh install on a
-  // new device picks up the user's portable preferences immediately.
-  await pullSyncableSettingsToLocal();
-  await refreshSettingsCache();
+  // Pull synced settings (opt-in via featureSettingsSync) BEFORE re-filling
+  // the cache so portable preferences apply immediately.
+  await maybePullSyncedSettings();
+  await reloadSettings();
   await refreshSchedules();
   await ensureDailySnapshot();
   setupContextMenus();
@@ -1999,6 +2326,7 @@ function setupContextMenus() {
 }
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  await ready();
   if (info.menuItemId === "tabula-read-later") {
     const url = info.linkUrl || info.pageUrl || (tab && (tab.url || tab.pendingUrl));
     const title = tab?.title || url;
@@ -2007,20 +2335,22 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 });
 
 chrome.runtime.onStartup.addListener(async () => {
-  await pullSyncableSettingsToLocal();
-  await refreshSettingsCache();
+  await maybePullSyncedSettings();
+  await reloadSettings();
   await refreshSchedules();
   await ensureDailySnapshot();
   scheduleAchievementRefresh();
 });
 
-chrome.storage.onChanged.addListener((changes, areaName) => {
+chrome.storage.onChanged.addListener(async (changes, areaName) => {
   // Sync-side mutations (the user changed a setting on another device,
   // Chrome propagated it here): mirror the new values into local so the
   // rest of the extension — which always reads from local — sees them on
   // its next read. We then fall through to the local-side logic below by
   // letting the subsequent `local` change event trigger naturally.
   if (areaName === "sync") {
+    await ready();
+    if (settingsCache.featureSettingsSync !== true) return;
     const updates = {};
     for (const [key, change] of Object.entries(changes)) {
       if (typeof isSyncableKey === "function" && isSyncableKey(key) && change && "newValue" in change) {
@@ -2053,8 +2383,8 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     "preloadMinConfidence", "preloadMaxUrls",
     "domainBudgets", "domainBudgetDefault", "language"
   ];
-  if (watched.some((key) => changes[key])) {
-    refreshSettingsCache().then(async () => {
+  if (watched.some((key) => changes[key]) || changes.featureSettingsSync) {
+    reloadSettings().then(async () => {
       await refreshSchedules();
       await ensureDailySnapshot();
       setupContextMenus();
@@ -2077,7 +2407,7 @@ function wrapAlarmHandler(name, fn, budgetMs = 200) {
   return async () => {
     const start = Date.now();
     try {
-      await refreshSettingsCache();
+      await reloadSettings();
       await fn();
     } catch (err) {
       console.error(`[alarm:${name}] failed`, err);
@@ -2099,10 +2429,12 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === HIBERNATE_ALARM) wrapAlarmHandler("hibernate", hibernationCheck, 500)();
 });
 
-chrome.tabs.onCreated.addListener((tab) => {
+chrome.tabs.onCreated.addListener(async (tab) => {
   if (!tab || !tab.id) return;
   markRecent(recentlyCreatedTabs, tab.id, 15000);
-  enforceDomainBudget(tab);
+  cacheTabForClosure(tab);
+  await ready();
+  enforceDomainBudget(tab).catch((err) => log("domainBudget:error", err));
   recordHeatmapEvent();
   recordVisitPattern(tab.url || tab.pendingUrl || "");
   logActivity("tab:created", { tabId: tab.id, url: tab.url || tab.pendingUrl });
@@ -2110,27 +2442,49 @@ chrome.tabs.onCreated.addListener((tab) => {
   scheduleAchievementRefresh();
 });
 
-chrome.tabs.onRemoved.addListener((tabId, removeInfo) => {
-  recordClosedTab(tabId, removeInfo);
+chrome.tabs.onRemoved.addListener(async (tabId, removeInfo) => {
+  await ready();
+  await recordClosedTab(tabId, removeInfo);
   logActivity("tab:closed", { tabId, windowId: removeInfo.windowId });
   scheduleAchievementRefresh();
 });
 
 /* ── Feature 1: Keyboard Shortcuts ── */
+function pickBestDuplicate(list) {
+  // pinned > active > audible > most recently accessed
+  return list.slice().sort((a, b) =>
+    (Number(!!b.pinned) - Number(!!a.pinned)) ||
+    (Number(!!b.active) - Number(!!a.active)) ||
+    (Number(!!b.audible) - Number(!!a.audible)) ||
+    ((b.lastAccessed || 0) - (a.lastAccessed || 0)))[0];
+}
+
 chrome.commands.onCommand.addListener(async (command) => {
+  await ready();
   if (!settingsCache.featureKeyboardShortcuts) return;
   if (command === "close-duplicates") {
     const tabs = await tabsQuery({});
-    const seen = new Map();
-    const toClose = [];
+    const groups = new Map();
     for (const t of tabs) {
-      const key = normalizeUrl(t.url || t.pendingUrl, settingsCache.duplicatesMatchMode);
+      const url = t.url || t.pendingUrl;
+      if (!url || isSkippableUrl(url)) continue;
+      const key = normalizeUrl(url, settingsCache.duplicatesMatchMode);
       if (!key) continue;
-      if (seen.has(key)) toClose.push(t.id);
-      else seen.set(key, t.id);
+      const groupKey = `${t.incognito ? 1 : 0}|${key}`;
+      if (!groups.has(groupKey)) groups.set(groupKey, []);
+      groups.get(groupKey).push(t);
     }
-    if (toClose.length) chrome.tabs.remove(toClose);
-    logActivity("shortcut:closeDuplicates", { closed: toClose.length });
+    const toClose = [];
+    for (const list of groups.values()) {
+      if (list.length < 2) continue;
+      const keep = pickBestDuplicate(list);
+      for (const t of list) {
+        if (t.id === keep.id || t.pinned || t.audible) continue;
+        toClose.push(t);
+      }
+    }
+    const closed = toClose.length ? await closeTabsRecorded(toClose, "shortcut-duplicates") : [];
+    logActivity("shortcut:closeDuplicates", { closed: closed.length });
   } else if (command === "snooze-tab") {
     await createSnoozeFromTab(settingsCache.snoozeDefaultHours || 24);
   } else if (command === "toggle-dashboard") {
@@ -2143,36 +2497,56 @@ chrome.commands.onCommand.addListener(async (command) => {
 });
 
 /* ── Feature 2: Omnibox Tab Search ── */
+function xmlEscape(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
 chrome.omnibox.onInputChanged.addListener(async (text, suggest) => {
+  await ready();
   if (!settingsCache.featureOmniboxSearch) return;
   const tabs = await tabsQuery({});
-  const matches = tabs.filter((t) => {
-    const title = t.title || "";
-    const url = t.url || t.pendingUrl || "";
+  const matches = tabs.filter((tab) => {
+    const title = tab.title || "";
+    const url = tab.url || tab.pendingUrl || "";
     return fuzzyMatch(text, title) || fuzzyMatch(text, url);
   }).slice(0, 6);
 
-  suggest(matches.map((t) => ({
-    content: String(t.id),
-    description: `${t.title || t("untitled")} — ${t.url || ""}`
+  // Chrome parses the description as XML: escape user-controlled text.
+  suggest(matches.map((tab) => ({
+    content: String(tab.id),
+    description: xmlEscape(`${tab.title || t("untitled")} — ${tab.url || tab.pendingUrl || ""}`)
   })));
 });
 
 chrome.omnibox.onInputEntered.addListener(async (text) => {
-  const tabId = parseInt(text, 10);
-  if (!isNaN(tabId)) {
-    try {
-      const tab = await new Promise((r) => chrome.tabs.get(tabId, r));
-      if (tab) {
-        await chrome.windows.update(tab.windowId, { focused: true });
-        await updateTab(tab.id, { active: true });
-      }
-    } catch {}
-  }
+  await ready();
+  if (!settingsCache.featureOmniboxSearch) return;
+  const trimmed = String(text || "").trim();
+  try {
+    let tab = null;
+    if (/^\d+$/.test(trimmed)) {
+      tab = await chrome.tabs.get(parseInt(trimmed, 10)).catch(() => null);
+    } else if (trimmed) {
+      // Typed text without picking a suggestion: jump to the first match.
+      const tabs = await tabsQuery({});
+      tab = tabs.find((candidate) =>
+        fuzzyMatch(trimmed, candidate.title || "") || fuzzyMatch(trimmed, candidate.url || candidate.pendingUrl || "")) || null;
+    }
+    if (tab) {
+      await chrome.windows.update(tab.windowId, { focused: true });
+      await updateTab(tab.id, { active: true });
+    }
+  } catch {}
 });
 
 /* ── Feature 12: Dependency Graph via webNavigation ── */
-chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
+chrome.webNavigation.onCreatedNavigationTarget.addListener(async (details) => {
+  await ready();
   recordNavigation(details);
 });
 
@@ -2201,11 +2575,15 @@ async function processPendingTabUpdates() {
   scheduleSortByDomain();
 }
 
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   if (!tab || !tab.id) return;
+  await ready();
+  await loadTabInfoCache();
+  // Read the previous pinned state BEFORE the cache is overwritten.
+  const previous = tabInfoCache.get(tabId);
+  const wasPinned = previous ? previous.pinned : undefined;
   cacheTabForClosure(tab);
-  trackPinnedState(tab);
-  checkPinnedGuardian(tabId, changeInfo, tab);
+  checkPinnedGuardian(tabId, changeInfo, tab, wasPinned);
   trackSplitPair(tab);
   if (changeInfo.url) {
     if (isSuppressed(tab.id)) return;
@@ -2218,7 +2596,8 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   }
 });
 
-chrome.tabs.onActivated.addListener(() => {
+chrome.tabs.onActivated.addListener(async () => {
+  await ready();
   if (settingsCache.featurePredictivePreload) {
     setTimeout(() => injectSpeculationRules(), 5000);
   }
@@ -2230,7 +2609,7 @@ if (chrome.tabGroups && chrome.tabGroups.onUpdated) {
 
 /* ── Message handler ── */
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+function handleMessage(message, _sender, sendResponse) {
   if (!message) return;
 
   if (message.type === "closeOldTabs:run") {
@@ -2252,6 +2631,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   if (message.type === "tabs:suppress") {
     suppressTabs(message.tabIds, Number(message.ttlMs) || 10000);
+    // Extension-driven creation (dashboard restores etc.): keep automation
+    // such as domain budget quiet for a few seconds.
+    restoreGuardUntil = Math.max(restoreGuardUntil, Date.now() + 3000);
     sendResponse({ ok: true });
     return;
   }
@@ -2288,20 +2670,36 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   // popup context).
   if (message.type === "sessions:save") {
     (async () => {
-      const tabs = await tabsQuery({});
-      const session = {
-        id: Date.now(),
-        name: message.name || `Session ${new Date().toLocaleDateString()}`,
-        tabs: tabs.map(t => ({ url: t.url || t.pendingUrl, title: t.title })),
-        createdAt: Date.now()
-      };
-      const data = await chrome.storage.local.get([SESSIONS_KEY]);
-      const list = Array.isArray(data[SESSIONS_KEY]) ? data[SESSIONS_KEY] : [];
-      list.unshift(session);
-      // Cap at 50 — older saves get evicted FIFO. Matches the prior
-      // popup behaviour (was also 50, just under a different key).
-      await chrome.storage.local.set({ [SESSIONS_KEY]: list.slice(0, 50) });
-      sendResponse({ ok: true, id: session.id, count: session.tabs.length });
+      try {
+        const [tabs, groups] = await Promise.all([tabsQuery({}), tabGroupsQuery({})]);
+        const groupMap = new Map(groups.map((g) => [g.id, g]));
+        const saved = tabs
+          .filter((t) => !t.incognito && (t.url || t.pendingUrl))
+          .map((t) => {
+            const g = typeof t.groupId === "number" && t.groupId >= 0 ? groupMap.get(t.groupId) : null;
+            return {
+              url: t.url || t.pendingUrl,
+              title: t.title || "",
+              pinned: !!t.pinned,
+              groupId: g ? g.id : -1,
+              groupTitle: g ? (g.title || "") : "",
+              groupColor: g ? (g.color || "grey") : ""
+            };
+          });
+        const session = {
+          id: Date.now(),
+          name: message.name || `Session ${new Date().toLocaleDateString()}`,
+          tabs: saved,
+          createdAt: Date.now()
+        };
+        // Cap at 50 — older saves get evicted FIFO.
+        await updateStorageKey(SESSIONS_KEY, (cur) =>
+          [session].concat(Array.isArray(cur) ? cur : []).slice(0, 50), []);
+        sendResponse({ ok: true, id: session.id, count: session.tabs.length });
+      } catch (err) {
+        log("sessions:save-error", err);
+        sendResponse({ ok: false, reason: "error" });
+      }
     })();
     return true;
   }
@@ -2311,27 +2709,67 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   // the restore in the popup, half-created tabs could be orphaned.
   if (message.type === "sessions:restore") {
     (async () => {
-      const data = await chrome.storage.local.get([SESSIONS_KEY]);
-      const list = Array.isArray(data[SESSIONS_KEY]) ? data[SESSIONS_KEY] : [];
-      const target = list.find(s => (s.id || s.createdAt) === message.id);
-      if (!target || !Array.isArray(target.tabs) || target.tabs.length === 0) {
-        sendResponse({ ok: false, reason: "not-found-or-empty" });
-        return;
+      let responded = false;
+      const reply = (value) => { if (responded) return; responded = true; try { sendResponse(value); } catch {} };
+      try {
+        const data = await chrome.storage.local.get([SESSIONS_KEY]);
+        const list = Array.isArray(data[SESSIONS_KEY]) ? data[SESSIONS_KEY] : [];
+        const target = list.find((s) => (s.id || s.createdAt) === message.id);
+        if (!target || !Array.isArray(target.tabs) || target.tabs.length === 0) {
+          reply({ ok: false, reason: "not-found-or-empty" });
+          return;
+        }
+        const tabs = target.tabs.filter((t) => t && t.url);
+        if (!tabs.length) { reply({ ok: false, reason: "empty" }); return; }
+        await withRestoreGuard(async () => {
+          const win = await createWindow({ url: tabs[0].url, focused: true });
+          if (!win || !win.id) { reply({ ok: false, reason: "window-failed" }); return; }
+          const created = [];
+          const first = win.tabs && win.tabs[0];
+          if (first) {
+            suppressTabs([first.id]);
+            created.push({ info: tabs[0], tab: first });
+            if (tabs[0].pinned) {
+              try { await updateTab(first.id, { pinned: true }); } catch (err) { log("sessions:pin-error", err); }
+            }
+          }
+          for (let i = 1; i < tabs.length; i++) {
+            try {
+              const tab = await createTab({ windowId: win.id, url: tabs[i].url, active: false, pinned: !!tabs[i].pinned });
+              if (tab && tab.id) {
+                suppressTabs([tab.id]);
+                created.push({ info: tabs[i], tab });
+              }
+            } catch (err) {
+              log("sessions:restore-tab-failed", err);
+            }
+          }
+          // Re-create tab groups saved with the session.
+          const buckets = new Map();
+          for (const item of created) {
+            const info = item.info;
+            if (typeof info.groupId !== "number" || info.groupId < 0) continue;
+            if (!buckets.has(info.groupId)) {
+              buckets.set(info.groupId, { title: info.groupTitle || "", color: info.groupColor || "grey", tabIds: [] });
+            }
+            buckets.get(info.groupId).tabIds.push(item.tab.id);
+          }
+          for (const group of buckets.values()) {
+            try {
+              const gid = await groupTabIds({ tabIds: group.tabIds });
+              if (gid != null) await updateGroup(gid, { title: group.title, color: group.color });
+            } catch (err) {
+              log("sessions:group-error", err);
+            }
+          }
+          reply({ ok: true, count: created.length + (first ? 0 : 1), windowId: win.id });
+        });
+      } catch (err) {
+        log("sessions:restore-error", err);
+        reply({ ok: false, reason: "error" });
       }
-      const tabs = target.tabs.filter(t => t && t.url);
-      if (!tabs.length) { sendResponse({ ok: false, reason: "empty" }); return; }
-      // Open a new window with the first tab, then create the rest into it.
-      // Mirrors `restoreSession` in dashboard.js but trimmed (no
-      // unloaded-tab discard, no pinning) — popup users are restoring the
-      // session to keep working in it, so eager activation is the right
-      // default here.
-      const win = await new Promise(resolve =>
-        chrome.windows.create({ url: tabs[0].url, focused: true }, resolve));
-      for (let i = 1; i < tabs.length; i++) {
-        await new Promise(resolve =>
-          chrome.tabs.create({ windowId: win.id, url: tabs[i].url, active: false }, resolve));
-      }
-      sendResponse({ ok: true, count: tabs.length, windowId: win.id });
+      // Safety net: never leave the caller waiting.
+      reply({ ok: false, reason: "unknown" });
     })();
     return true;
   }
@@ -2360,19 +2798,21 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     getSnoozes().then(async (snoozes) => {
       const target = snoozes.find((item) => item.id === message.id);
       if (!target) { sendResponse({ ok: false }); return; }
-      await restoreSnooze(target);
-      const remaining = snoozes.filter((item) => item.id !== message.id);
-      await setSnoozes(remaining);
-      scheduleSnoozeAlarmIfNeeded();
-      sendResponse({ ok: true });
+      try {
+        await restoreSnooze(target);
+        await removeSnoozes([message.id]);
+        scheduleSnoozeAlarmIfNeeded();
+        sendResponse({ ok: true });
+      } catch (err) {
+        log("snooze:restore-error", err);
+        sendResponse({ ok: false });
+      }
     });
     return true;
   }
 
   if (message.type === "snooze:delete") {
-    getSnoozes().then(async (snoozes) => {
-      const remaining = snoozes.filter((item) => item.id !== message.id);
-      await setSnoozes(remaining);
+    removeSnoozes([message.id]).then(() => {
       scheduleSnoozeAlarmIfNeeded();
       sendResponse({ ok: true });
     });
@@ -2407,9 +2847,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   if (message.type === "analytics:clear") {
-    chrome.storage.local.set({ [ANALYTICS_KEY]: {}, [ANALYTICS_HISTORY_KEY]: [] }, () => {
-      sendResponse({ ok: true });
-    });
+    for (const k of Object.keys(analyticsBuffer)) delete analyticsBuffer[k];
+    Promise.all([
+      updateStorageKey(ANALYTICS_KEY, () => ({}), {}),
+      updateStorageKey(ANALYTICS_HISTORY_KEY, () => [], [])
+    ]).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
     return true;
   }
 
@@ -2435,32 +2877,44 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
   if (message.type === "closedHistory:restore") {
-    chrome.storage.local.get({ [CLOSED_HISTORY_KEY]: [] }, async (data) => {
-      const history = data[CLOSED_HISTORY_KEY] || [];
-      const entry = history.find((h) => h.id === message.id);
-      if (entry && entry.url) {
-        await createTab({ url: entry.url });
-        const remaining = history.filter((h) => h.id !== message.id);
-        await chrome.storage.local.set({ [CLOSED_HISTORY_KEY]: remaining });
+    (async () => {
+      try {
+        const data = await chrome.storage.local.get({ [CLOSED_HISTORY_KEY]: [] });
+        const history = Array.isArray(data[CLOSED_HISTORY_KEY]) ? data[CLOSED_HISTORY_KEY] : [];
+        const entry = history.find((h) => h.id === message.id);
+        if (entry && entry.url) {
+          await withRestoreGuard(async () => {
+            const created = await createTab({ url: entry.url });
+            if (created && created.id) suppressTabs([created.id]);
+          });
+          await updateStorageKey(CLOSED_HISTORY_KEY, (cur) =>
+            (Array.isArray(cur) ? cur : []).filter((h) => h.id !== message.id), []);
+        }
+        sendResponse({ ok: true });
+      } catch (err) {
+        log("closedHistory:restore-error", err);
+        sendResponse({ ok: false });
       }
-      sendResponse({ ok: true });
-    });
+    })();
     return true;
   }
   if (message.type === "closedHistory:clear") {
-    chrome.storage.local.set({ [CLOSED_HISTORY_KEY]: [] }, () => sendResponse({ ok: true }));
+    updateStorageKey(CLOSED_HISTORY_KEY, () => [], []).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
     return true;
   }
 
   /* ── Activity Log messages ── */
   if (message.type === "activityLog:list") {
-    chrome.storage.local.get({ [ACTIVITY_LOG_KEY]: [] }, (data) => {
-      sendResponse({ ok: true, log: data[ACTIVITY_LOG_KEY] || [] });
+    flushActivity().then(() => {
+      chrome.storage.local.get({ [ACTIVITY_LOG_KEY]: [] }, (data) => {
+        sendResponse({ ok: true, log: data[ACTIVITY_LOG_KEY] || [] });
+      });
     });
     return true;
   }
   if (message.type === "activityLog:clear") {
-    chrome.storage.local.set({ [ACTIVITY_LOG_KEY]: [] }, () => sendResponse({ ok: true }));
+    activityBuffer.length = 0;
+    updateStorageKey(ACTIVITY_LOG_KEY, () => [], []).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
     return true;
   }
 
@@ -2622,7 +3076,39 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     });
     return true;
   }
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message) return;
+  // Defence in depth: only accept messages from this extension's own contexts.
+  if (sender && sender.id !== chrome.runtime.id) return;
+  if (settingsLoaded) {
+    // Warm worker: dispatch synchronously, exactly like a plain listener.
+    try {
+      return handleMessage(message, sender, sendResponse);
+    } catch (err) {
+      log("message:handler-error", err);
+      try { sendResponse({ ok: false, error: String((err && err.message) || err) }); } catch {}
+      return;
+    }
+  }
+  // Cold wake: settings are still defaults. Wait for them, then dispatch.
+  let responded = false;
+  const reply = (value) => { responded = true; try { sendResponse(value); } catch {} };
+  ready().then(() => {
+    let isAsync;
+    try {
+      isAsync = handleMessage(message, sender, reply);
+    } catch (err) {
+      log("message:handler-error", err);
+      reply({ ok: false, error: String((err && err.message) || err) });
+      return;
+    }
+    if (isAsync !== true && !responded) reply();
+  });
+  return true;
 });
 
-// Warm settings/i18n cache for worker restarts triggered by messages.
-refreshSettingsCache();
+// Warm settings/i18n cache for worker restarts triggered by messages/events.
+settingsReady = refreshSettingsCache();
+warmTabCache();
