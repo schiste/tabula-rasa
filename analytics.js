@@ -360,7 +360,12 @@ async function loadLive() {
 }
 
 async function captureSnapshot() {
-  const res = await chrome.runtime.sendMessage({ type: "analytics:snapshot" });
+  let res = null;
+  try {
+    res = await chrome.runtime.sendMessage({ type: "analytics:snapshot" });
+  } catch (err) {
+    console.warn("analytics:snapshot failed", err);
+  }
   if (!res || !res.ok) {
     showStatus(t("analytics_snapshot_failed"), "error");
     return;
@@ -381,7 +386,12 @@ async function renderHeatmap(rangeDays) {
   const settings = await loadSettings();
   if (!settings.featureHeatmap) return;
 
-  const res = await chrome.runtime.sendMessage({ type: "heatmap:get", rangeDays });
+  let res = null;
+  try {
+    res = await chrome.runtime.sendMessage({ type: "heatmap:get", rangeDays });
+  } catch (err) {
+    console.warn("heatmap:get failed", err);
+  }
   if (!res || !res.ok) return;
   const heatmap = res.heatmap || {};
   const panel = document.getElementById("heatmap-panel");
@@ -535,7 +545,12 @@ function clearChildren(node) {
 
 async function renderHibernatePanel() {
   if (!hibernateSummaryEl) return;
-  const res = await chrome.runtime.sendMessage({ type: "activityLog:list" });
+  let res = null;
+  try {
+    res = await chrome.runtime.sendMessage({ type: "activityLog:list" });
+  } catch (err) {
+    console.warn("activityLog:list failed", err);
+  }
   const log = (res && res.ok && Array.isArray(res.log)) ? res.log : [];
   const events = log.filter(e => e && e.action === "hibernate:auto");
 

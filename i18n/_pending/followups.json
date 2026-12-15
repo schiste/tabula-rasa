@@ -1,0 +1,6 @@
+{
+  "notes": [
+    "features.js reuses the existing pending key permission_denied (see settings.json) for the host-permission denial hint; no new strings added.",
+    "Feature toggles requiring <all_urls> (featurePredictivePreload, featureTabSummaries) now request the optional host permission before enabling; ensure manifest.json lists <all_urls> under optional_host_permissions."
+  ]
+}

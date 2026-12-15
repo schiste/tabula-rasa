@@ -5,6 +5,8 @@ const toggleableFilter = document.getElementById("toggleable-filter");
 
 let currentSettings = {};
 
+const HOST_PERMISSION_FEATURES = new Set(["featurePredictivePreload", "featureTabSummaries"]);
+
 function slugify(value) {
   return String(value || "")
     .toLowerCase()
@@ -249,9 +251,24 @@ function renderFeatures(term) {
         input.checked = !!currentSettings[feature.settingsKey];
         input.setAttribute("aria-label", t("aria_toggle_feature", featureName));
         input.addEventListener("change", () => {
-          const patch = { [feature.settingsKey]: input.checked };
-          currentSettings[feature.settingsKey] = input.checked;
-          saveSettings(patch);
+          const save = () => {
+            const patch = { [feature.settingsKey]: input.checked };
+            currentSettings[feature.settingsKey] = input.checked;
+            saveSettings(patch);
+          };
+          if (input.checked && HOST_PERMISSION_FEATURES.has(feature.settingsKey)) {
+            // Must stay synchronous so the request runs inside the user gesture.
+            chrome.permissions.request({ origins: ["<all_urls>"] }, (granted) => {
+              if (chrome.runtime.lastError || !granted) {
+                input.checked = false;
+                input.title = t("permission_denied");
+                return;
+              }
+              save();
+            });
+            return;
+          }
+          save();
         });
         const slider = document.createElement("span");
         slider.className = "toggle-slider";

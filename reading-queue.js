@@ -3,7 +3,12 @@ const addCurrentBtn = document.getElementById("add-current-tab");
 const clearQueueBtn = document.getElementById("clear-queue");
 
 async function loadQueue() {
-  const res = await chrome.runtime.sendMessage({ type: "readingQueue:list" });
+  let res = null;
+  try {
+    res = await chrome.runtime.sendMessage({ type: "readingQueue:list" });
+  } catch (err) {
+    console.warn("readingQueue:list failed", err);
+  }
   const queue = (res && res.queue) || [];
   renderQueue(queue);
 }
@@ -62,7 +67,11 @@ function renderQueue(queue) {
     removeBtn.textContent = "\u00d7";
     removeBtn.setAttribute("aria-label", t("aria_remove_queue_item", item.title || item.url || t("untitled")));
     removeBtn.addEventListener("click", async () => {
-      await chrome.runtime.sendMessage({ type: "readingQueue:remove", id: item.id });
+      try {
+        await chrome.runtime.sendMessage({ type: "readingQueue:remove", id: item.id });
+      } catch (err) {
+        console.warn("readingQueue:remove failed", err);
+      }
       loadQueue();
     });
 
@@ -80,19 +89,32 @@ function renderQueue(queue) {
 addCurrentBtn.addEventListener("click", async () => {
   const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!activeTab) return;
-  await chrome.runtime.sendMessage({
-    type: "readingQueue:add",
-    url: activeTab.url || activeTab.pendingUrl,
-    title: activeTab.title
-  });
+  try {
+    await chrome.runtime.sendMessage({
+      type: "readingQueue:add",
+      url: activeTab.url || activeTab.pendingUrl,
+      title: activeTab.title
+    });
+  } catch (err) {
+    console.warn("readingQueue:add failed", err);
+  }
   loadQueue();
 });
 
 clearQueueBtn.addEventListener("click", async () => {
-  const res = await chrome.runtime.sendMessage({ type: "readingQueue:list" });
+  let res = null;
+  try {
+    res = await chrome.runtime.sendMessage({ type: "readingQueue:list" });
+  } catch (err) {
+    console.warn("readingQueue:list failed", err);
+  }
   const queue = (res && res.queue) || [];
   for (const item of queue) {
-    await chrome.runtime.sendMessage({ type: "readingQueue:remove", id: item.id });
+    try {
+      await chrome.runtime.sendMessage({ type: "readingQueue:remove", id: item.id });
+    } catch (err) {
+      console.warn("readingQueue:remove failed", err);
+    }
   }
   loadQueue();
 });

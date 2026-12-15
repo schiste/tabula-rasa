@@ -329,7 +329,7 @@ function scheduleRefresh() {
 async function init() {
   settings = await loadSettings();
   await initI18n();
-  chrome.runtime.sendMessage({ type: "achievements:clearPending" });
+  chrome.runtime.sendMessage({ type: "achievements:clearPending" }).catch(() => {});
   await refreshAchievements({ silent: true });
 }
 
