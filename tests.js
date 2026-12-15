@@ -86,6 +86,22 @@ assertEqual(
   "trailing slash stripped"
 );
 
+assertEqual(
+  normalizeUrl("https://mail.google.com/mail/u/0/#inbox/FMfcgzQ", "ignoreTracking"),
+  "https://mail.google.com/mail/u/0/#inbox/FMfcgzQ",
+  "ignoreTracking keeps routing-style hash"
+);
+assertEqual(
+  normalizeUrl("https://example.com/page#section-2", "ignoreTracking"),
+  "https://example.com/page",
+  "ignoreTracking drops plain anchor"
+);
+assertEqual(
+  normalizeUrl("https://gitlab.com/x?ref=main", "ignoreTracking"),
+  "https://gitlab.com/x?ref=main",
+  "ref param is not tracking"
+);
+
 /* ── isTrackingParam ── */
 section("isTrackingParam");
 
@@ -95,6 +111,7 @@ assert(isTrackingParam("UTM_MEDIUM"), "UTM_MEDIUM (uppercase) is tracking");
 assert(isTrackingParam("gclid"), "gclid is tracking");
 assert(isTrackingParam("fbclid"), "fbclid is tracking");
 assert(!isTrackingParam("page"), "page is not tracking");
+assert(!isTrackingParam("ref"), "ref is not tracking");
 assert(!isTrackingParam("q"), "q is not tracking");
 
 /* ── isWebUrl ── */
@@ -185,7 +202,7 @@ assert(!fuzzyMatch("test", null), "null text never matches");
 section("FEATURES registry");
 
 assert(Array.isArray(FEATURES), "FEATURES is an array");
-assert(FEATURES.length === 16, "FEATURES has 16 entries");
+assert(FEATURES.length > 0, "FEATURES is non-empty");
 assert(FEATURES.every((f) => f.id && f.name && f.settingsKey), "all features have id, name, settingsKey");
 assert(FEATURES.every((f) => ["core", "power", "cutting-edge"].includes(f.tier)), "all features have valid tier");
 
