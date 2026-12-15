@@ -115,16 +115,30 @@ function getCurrentWindowId() {
   });
 }
 
+/** Promise wrapper for runtime.sendMessage that swallows lastError. */
+function sendMessageAsync(message) {
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage(message, (res) => {
+        void chrome.runtime.lastError;
+        resolve(res);
+      });
+    } catch {
+      resolve(undefined);
+    }
+  });
+}
+
 function trackAnalytics(key, delta = 1) {
   if (!chrome.runtime || !chrome.runtime.sendMessage) return;
-  chrome.runtime.sendMessage({ type: "analytics:increment", key, delta });
+  chrome.runtime.sendMessage({ type: "analytics:increment", key, delta }, () => { void chrome.runtime.lastError; });
 }
 
 function suppressAutoRules(tabIds) {
   if (!chrome.runtime || !chrome.runtime.sendMessage) return;
   const ids = (tabIds || []).filter(Boolean);
   if (!ids.length) return;
-  chrome.runtime.sendMessage({ type: "tabs:suppress", tabIds: ids });
+  chrome.runtime.sendMessage({ type: "tabs:suppress", tabIds: ids }, () => { void chrome.runtime.lastError; });
 }
 
 /** Strict CSP-aware predicate: only `data:` URIs and our own extension's
@@ -719,6 +733,18 @@ function passesAgeFilter(tab) {
   return tab.lastAccessed <= cutoff;
 }
 
+/**
+ * Language filter. Tabs whose language is unknown always pass so a
+ * half-finished detection never hides rows.
+ */
+function passesLangFilter(tab) {
+  const lang = langFilter ? langFilter.value : "";
+  if (!lang) return true;
+  const info = tabLanguages[tab.id];
+  if (!info || !info.lang) return true;
+  return info.lang === lang;
+}
+
 function matchesSearch(tab, searchTerm) {
   if (!searchTerm) return true;
   const title = (tab.title || "").toLowerCase();
@@ -767,7 +793,7 @@ function rebuildBucketsFromFilters() {
   render();
 }
 
-async function loadData() {
+async function loadTabData() {
   const scope = scopeSelect.value;
   let windowId;
 
@@ -884,11 +910,6 @@ function renderTabList(tabs, sortMode, useSortMode) {
     const actions = row.querySelector(".tab-actions");
     const groupBtn = document.createElement("button");
 
-    row.addEventListener("click", (e) => {
-      if (e.target.closest("button, a")) return;
-      handleTabSelect(e, tab.id);
-    });
-
     titleTextEl.textContent = tab.title || t("untitled");
     titleEl.dataset.ui = "tab-title";
 
@@ -926,20 +947,20 @@ function renderTabList(tabs, sortMode, useSortMode) {
     stateSpan.className = "tab-state-badge";
     if (tab.discarded || tab.status === "unloaded") {
       stateSpan.dataset.state = "discarded";
-      stateSpan.textContent = "discarded";
-      stateSpan.title = "Renderer terminated; reloads on click. Costs ~0 RAM.";
+      stateSpan.textContent = t("tab_state_discarded");
+      stateSpan.title = t("tab_state_discarded_tip");
     } else if (tab.status === "loading") {
       stateSpan.dataset.state = "loading";
-      stateSpan.textContent = "loading";
-      stateSpan.title = "Tab is currently loading.";
+      stateSpan.textContent = t("tab_state_loading");
+      stateSpan.title = t("tab_state_loading_tip");
     } else if (tab.audible) {
       stateSpan.dataset.state = "audible";
-      stateSpan.textContent = "audible";
-      stateSpan.title = "Tab is playing audio (hibernation skips audible tabs).";
+      stateSpan.textContent = t("tab_state_audible");
+      stateSpan.title = t("tab_state_audible_tip");
     } else {
       stateSpan.dataset.state = "active";
-      stateSpan.textContent = "loaded";
-      stateSpan.title = "Tab is fully loaded in memory.";
+      stateSpan.textContent = t("tab_state_loaded");
+      stateSpan.title = t("tab_state_loaded_tip");
     }
     metaLine.appendChild(stateSpan);
 
@@ -966,8 +987,6 @@ function renderTabList(tabs, sortMode, useSortMode) {
       ui: "tab-close"
     });
 
-    focusBtn.addEventListener("click", () => focusTab(tab));
-    closeBtn.addEventListener("click", () => closeTab(tab));
     setupGroupButton(groupBtn, tab, "tab-group-add");
     if (actions && closeBtn) {
       actions.insertBefore(groupBtn, closeBtn);
@@ -1075,6 +1094,7 @@ function renderTabAnnotations(metaEl, tab) {
   noteBtn.type = "button";
   noteBtn.dataset.hasNote = existingNote ? "1" : "0";
   noteBtn.textContent = existingNote ? "📝" : "📝+";
+  noteBtn.setAttribute("aria-label", existingNote ? t("tab_note_edit_tooltip") : t("tab_note_add_tooltip"));
   noteBtn.title = existingNote
     ? (t("tab_note_edit_tooltip") || "Edit note") + ": " + existingNote.slice(0, 80)
     : (t("tab_note_add_tooltip") || "Add a note");
@@ -1177,11 +1197,6 @@ function renderSingleTabDomain(domainBucket, tab) {
   row.className = "domain-single-row";
   row.dataset.tabId = String(tab.id);
 
-  row.addEventListener("click", (e) => {
-    if (e.target.closest("button, a")) return;
-    handleTabSelect(e, tab.id);
-  });
-
   const titleLine = document.createElement("div");
   titleLine.className = "domain-title-line";
 
@@ -1237,7 +1252,6 @@ function renderSingleTabDomain(domainBucket, tab) {
     tooltip: t("tooltip_focus_tab"),
     ui: "tab-focus"
   });
-  focusBtn.addEventListener("click", () => focusTab(tab));
 
   const closeBtn = document.createElement("button");
   closeBtn.className = "btn-danger";
@@ -1247,7 +1261,6 @@ function renderSingleTabDomain(domainBucket, tab) {
     tooltip: t("tooltip_close_tab"),
     ui: "tab-close"
   });
-  closeBtn.addEventListener("click", () => closeTab(tab));
 
   actions.appendChild(focusBtn);
   const groupBtn = document.createElement("button");
@@ -1618,7 +1631,7 @@ function renderDuplicates() {
 
   const searchTerm = searchInput.value.trim().toLowerCase();
   const tabsForDuplicates = currentTabs
-    .filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab) && passesTagFilter(tab))
+    .filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab) && passesTagFilter(tab) && passesLangFilter(tab))
     .filter((tab) => matchesSearch(tab, searchTerm));
 
   const groups = buildDuplicateGroupsLocal(tabsForDuplicates);
@@ -1683,7 +1696,7 @@ function closeAllDuplicates(keepNewest) {
   const includePinned = dupIncludePinnedToggle.checked;
   const searchTerm = searchInput.value.trim().toLowerCase();
   const tabsForDuplicates = currentTabs
-    .filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab) && passesTagFilter(tab))
+    .filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab) && passesTagFilter(tab) && passesLangFilter(tab))
     .filter((tab) => matchesSearch(tab, searchTerm));
 
   const groups = buildDuplicateGroupsLocal(tabsForDuplicates);
@@ -1879,23 +1892,195 @@ async function deleteSession(sessionId) {
 }
 
 let undoTimer = null;
+// Tabs closed by the most recent dashboard close action; consumed by Undo.
+let undoSnapshot = null;
+
 function hideUndoToast() {
   if (undoToast) undoToast.hidden = true;
+  undoSnapshot = null;
   if (undoTimer) {
     clearTimeout(undoTimer);
     undoTimer = null;
   }
 }
 
-function showUndoToast(message) {
+/**
+ * Show the toast. `snapshot` (array from snapshotTabs) enables multi-tab
+ * undo; omit it to keep the one already recorded (a follow-up toast for the
+ * same action). `noUndo` shows a plain message with the Undo button hidden.
+ */
+function showUndoToast(message, snapshot, noUndo) {
   if (!undoText || !undoToast) return;
   undoText.textContent = message;
+  if (noUndo) undoSnapshot = null;
+  else if (snapshot) undoSnapshot = snapshot;
+  if (undoButton) undoButton.hidden = !!noUndo;
   undoToast.hidden = false;
   if (undoTimer) clearTimeout(undoTimer);
   undoTimer = setTimeout(() => {
     undoToast.hidden = true;
+    undoSnapshot = null;
     undoTimer = null;
   }, 8000);
+}
+
+function snapshotTabs(tabs) {
+  const closedAt = Date.now();
+  return (tabs || [])
+    .filter((tab) => tab && (tab.url || tab.pendingUrl))
+    .map((tab) => ({
+      url: tab.url || tab.pendingUrl,
+      title: tab.title || "",
+      pinned: !!tab.pinned,
+      windowId: tab.windowId,
+      index: tab.index,
+      groupId: typeof tab.groupId === "number" ? tab.groupId : -1,
+      closedAt
+    }));
+}
+
+function chromeCall(fn) {
+  return new Promise((resolve) => {
+    try {
+      fn((res) => {
+        void chrome.runtime.lastError;
+        resolve(res);
+      });
+    } catch {
+      resolve(undefined);
+    }
+  });
+}
+
+/**
+ * Restore every tab in the snapshot. Prefers recently-closed session entries
+ * (keeps history/scroll/form state) matched by URL newest-first, each used
+ * once; anything left over is recreated with chrome.tabs.create.
+ */
+async function undoClose() {
+  const snapshot = undoSnapshot;
+  hideUndoToast();
+  if (!snapshot || !snapshot.length) {
+    await chromeCall((cb) => chrome.sessions.restore(cb));
+    loadData();
+    return;
+  }
+  const remaining = snapshot.slice();
+  const takeMatch = (url) => {
+    const idx = remaining.findIndex((item) => item.url === url);
+    if (idx === -1) return false;
+    remaining.splice(idx, 1);
+    return true;
+  };
+  const earliest = Math.min(...snapshot.map((item) => item.closedAt)) - 2000;
+  const restoredIds = [];
+  const recent = (await chromeCall((cb) => chrome.sessions.getRecentlyClosed({}, cb))) || [];
+  // getRecentlyClosed is newest first.
+  for (const entry of recent) {
+    if (!remaining.length) break;
+    if ((entry.lastModified || 0) * 1000 < earliest) continue;
+    if (entry.tab) {
+      const url = entry.tab.url || entry.tab.pendingUrl;
+      if (!entry.tab.sessionId || !takeMatchPeek(remaining, url)) continue;
+      takeMatch(url);
+      const res = await chromeCall((cb) => chrome.sessions.restore(entry.tab.sessionId, cb));
+      if (res && res.tab && res.tab.id) restoredIds.push(res.tab.id);
+    } else if (entry.window && entry.window.sessionId && Array.isArray(entry.window.tabs) && entry.window.tabs.length) {
+      // A whole window closed: restore it only if all of its tabs are ours.
+      const pool = remaining.slice();
+      const allMine = entry.window.tabs.every((wt) => {
+        const idx = pool.findIndex((item) => item.url === (wt.url || wt.pendingUrl));
+        if (idx === -1) return false;
+        pool.splice(idx, 1);
+        return true;
+      });
+      if (!allMine) continue;
+      entry.window.tabs.forEach((wt) => takeMatch(wt.url || wt.pendingUrl));
+      const res = await chromeCall((cb) => chrome.sessions.restore(entry.window.sessionId, cb));
+      if (res && res.window && Array.isArray(res.window.tabs)) {
+        res.window.tabs.forEach((rt) => { if (rt.id) restoredIds.push(rt.id); });
+      }
+    }
+  }
+
+  if (remaining.length) {
+    const wins = (await chromeCall((cb) => chrome.windows.getAll({}, cb))) || [];
+    const liveWindows = new Set(wins.map((w) => w.id));
+    const groups = chrome.tabGroups ? ((await chromeCall((cb) => chrome.tabGroups.query({}, cb))) || []) : [];
+    const liveGroups = new Set(groups.map((g) => g.id));
+    remaining.sort((a, b) => (a.index || 0) - (b.index || 0));
+    for (const item of remaining) {
+      const props = { url: item.url, pinned: item.pinned, active: false };
+      if (liveWindows.has(item.windowId)) {
+        props.windowId = item.windowId;
+        if (typeof item.index === "number") props.index = item.index;
+      }
+      const created = await chromeCall((cb) => chrome.tabs.create(props, cb));
+      if (!created || !created.id) continue;
+      restoredIds.push(created.id);
+      suppressAutoRules([created.id]);
+      if (item.groupId !== -1 && liveGroups.has(item.groupId) && !item.pinned) {
+        await chromeCall((cb) => chrome.tabs.group({ tabIds: [created.id], groupId: item.groupId }, cb));
+      }
+    }
+  }
+  suppressAutoRules(restoredIds);
+  loadData();
+}
+
+function takeMatchPeek(list, url) {
+  return list.some((item) => item.url === url);
+}
+
+/** In-page confirmation (no native dialogs). Resolves true on confirm. */
+function confirmInPage({ message, confirmLabel }) {
+  return new Promise((resolve) => {
+    const previouslyFocused = document.activeElement;
+    const overlay = document.createElement("div");
+    overlay.className = "confirm-overlay";
+    const dialog = document.createElement("div");
+    dialog.className = "confirm-dialog";
+    dialog.setAttribute("role", "alertdialog");
+    dialog.setAttribute("aria-modal", "true");
+    const msg = document.createElement("p");
+    msg.className = "confirm-message";
+    msg.id = "confirm-dialog-message";
+    msg.textContent = message;
+    dialog.setAttribute("aria-labelledby", msg.id);
+    const actions = document.createElement("div");
+    actions.className = "confirm-actions";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.textContent = t("btn_cancel");
+    const okBtn = document.createElement("button");
+    okBtn.type = "button";
+    okBtn.className = "btn-danger";
+    okBtn.textContent = confirmLabel;
+    actions.appendChild(cancelBtn);
+    actions.appendChild(okBtn);
+    dialog.appendChild(msg);
+    dialog.appendChild(actions);
+    overlay.appendChild(dialog);
+
+    const finish = (result) => {
+      overlay.removeEventListener("keydown", onKey, true);
+      overlay.remove();
+      if (previouslyFocused && previouslyFocused.focus) previouslyFocused.focus();
+      resolve(result);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(false); return; }
+      if (e.key === "Tab") {
+        e.preventDefault();
+        (document.activeElement === cancelBtn ? okBtn : cancelBtn).focus();
+      }
+    };
+    cancelBtn.addEventListener("click", () => finish(false));
+    okBtn.addEventListener("click", () => finish(true));
+    overlay.addEventListener("keydown", onKey, true);
+    document.body.appendChild(overlay);
+    cancelBtn.focus();
+  });
 }
 
 function showAchievementToast(names) {
@@ -1923,7 +2108,20 @@ function hideAchievementToast() {
   }
 }
 
+/** Public entry points: core pass plus the post-render/post-load hooks. */
+async function loadData() {
+  await loadTabData();
+  refreshSplitViewBanner();
+  detectLanguagesForTabs();
+}
+
 function render() {
+  renderBuckets();
+  injectLanguageBadges();
+  setupSummaryObserver();
+}
+
+function renderBuckets() {
   closeGroupMenu();
   clearElement(bucketList);
   renderTagFilterChips();
@@ -1946,7 +2144,7 @@ function render() {
 
       for (const domainBucket of group.domains) {
         const domainMatch = searchTerm ? domainBucket.domain.toLowerCase().includes(searchTerm) : true;
-        const baseTabs = domainBucket.tabs.filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab) && passesTagFilter(tab));
+        const baseTabs = domainBucket.tabs.filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab) && passesTagFilter(tab) && passesLangFilter(tab));
         let tabsFiltered = baseTabs;
 
         if (searchTerm && !groupMatch && !domainMatch) {
@@ -1982,7 +2180,7 @@ function render() {
 
     for (const group of currentGroups) {
       const groupMatch = searchTerm ? group.groupTitle.toLowerCase().includes(searchTerm) : true;
-      const baseTabs = group.tabs.filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab) && passesTagFilter(tab));
+      const baseTabs = group.tabs.filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab) && passesTagFilter(tab) && passesLangFilter(tab));
       let tabsFiltered = baseTabs;
 
       if (searchTerm && !groupMatch) {
@@ -2008,7 +2206,7 @@ function render() {
 
     for (const domainBucket of currentDomains) {
       const domainMatch = searchTerm ? domainBucket.domain.toLowerCase().includes(searchTerm) : true;
-      const baseTabs = domainBucket.tabs.filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab) && passesTagFilter(tab));
+      const baseTabs = domainBucket.tabs.filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab) && passesTagFilter(tab) && passesLangFilter(tab));
       let tabsFiltered = baseTabs;
 
       if (searchTerm && !domainMatch) {
@@ -2030,7 +2228,7 @@ function render() {
   }
 
   const tabsFiltered = currentTabs
-    .filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab) && passesTagFilter(tab))
+    .filter((tab) => passesPinnedFilter(tab) && passesAgeFilter(tab) && passesTagFilter(tab) && passesLangFilter(tab))
     .filter((tab) => matchesSearch(tab, searchTerm));
 
   if (!tabsFiltered.length) { renderEmpty(searchTerm, minTabs); syncSelectionUI(); return; }
@@ -2092,6 +2290,7 @@ function updateBulkBar() {
 
 function selectAllVisible() {
   bucketList.querySelectorAll("[data-tab-id]").forEach(row => {
+    if (row.hidden || row.style.display === "none") return;
     selectedTabIds.add(Number(row.dataset.tabId));
   });
   syncSelectionUI();
@@ -2106,8 +2305,9 @@ function deselectAll() {
 function bulkClose() {
   const ids = [...selectedTabIds];
   if (!ids.length) return;
-  showUndoToast(ids.length === 1 ? t("closed_n_tabs", ids.length) : t("closed_n_tabs_plural", ids.length));
-  chrome.tabs.remove(ids, () => { deselectAll(); loadData(); });
+  const snapshot = snapshotTabs(ids.map((id) => allTabs.find((tab) => tab.id === id)));
+  showUndoToast(ids.length === 1 ? t("closed_n_tabs", ids.length) : t("closed_n_tabs_plural", ids.length), snapshot);
+  chrome.tabs.remove(ids, () => { void chrome.runtime.lastError; deselectAll(); loadData(); });
   trackAnalytics("tabsClosedManual", ids.length);
 }
 
@@ -2147,7 +2347,7 @@ function bulkGroup() {
 function bulkSnooze() {
   const ids = [...selectedTabIds];
   for (const id of ids) {
-    chrome.runtime.sendMessage({ action: "snooze:create", tabId: id, delay: 3600000 });
+    chrome.runtime.sendMessage({ action: "snooze:create", tabId: id, delay: 3600000 }, () => { void chrome.runtime.lastError; });
   }
   deselectAll();
   loadData();
@@ -2156,7 +2356,7 @@ function bulkSnooze() {
 function bulkReadLater() {
   for (const id of selectedTabIds) {
     const tab = allTabs.find(t => t.id === id);
-    if (tab) chrome.runtime.sendMessage({ action: "readingQueue:add", url: tab.url, title: tab.title });
+    if (tab) chrome.runtime.sendMessage({ action: "readingQueue:add", url: tab.url, title: tab.title }, () => { void chrome.runtime.lastError; });
   }
   deselectAll();
 }
@@ -2164,15 +2364,15 @@ function bulkReadLater() {
 function closeTabs(tabs) {
   const ids = tabs.map((t) => t.id).filter(Boolean);
   if (!ids.length) return;
-  showUndoToast(ids.length === 1 ? t("closed_n_tabs", ids.length) : t("closed_n_tabs_plural", ids.length));
-  chrome.tabs.remove(ids, () => loadData());
+  showUndoToast(ids.length === 1 ? t("closed_n_tabs", ids.length) : t("closed_n_tabs_plural", ids.length), snapshotTabs(tabs.filter((tab) => tab.id)));
+  chrome.tabs.remove(ids, () => { void chrome.runtime.lastError; loadData(); });
   trackAnalytics("tabsClosedManual", ids.length);
 }
 
 function closeTab(tab) {
   if (!tab.id) return;
-  showUndoToast(t("closed_1_tab"));
-  chrome.tabs.remove(tab.id, () => loadData());
+  showUndoToast(t("closed_1_tab"), snapshotTabs([tab]));
+  chrome.tabs.remove(tab.id, () => { void chrome.runtime.lastError; loadData(); });
   trackAnalytics("tabsClosedManual", 1);
 }
 
@@ -2183,12 +2383,34 @@ function focusTab(tab) {
   });
 }
 
+let refreshDeferred = false;
+
+/** True while the user is typing in an inline editor or the filter search. */
+function isEditingInline() {
+  const el = document.activeElement;
+  if (!el || el === document.body) return false;
+  return el === searchInput || (el.matches && el.matches(".tab-tag-input, .tab-note-editor"));
+}
+
 function scheduleRefresh() {
   if (refreshTimer) return;
   refreshTimer = setTimeout(() => {
     refreshTimer = null;
+    if (isEditingInline()) { refreshDeferred = true; return; }
+    refreshDeferred = false;
     loadData();
-  }, 200);
+  }, 400);
+}
+
+document.addEventListener("focusout", () => {
+  if (!refreshDeferred) return;
+  setTimeout(() => { if (refreshDeferred && !isEditingInline()) scheduleRefresh(); }, 0);
+});
+
+const REFRESH_CHANGE_KEYS = ["title", "url", "pinned", "groupId", "discarded", "audible", "mutedInfo"];
+function onTabUpdated(tabId, changeInfo) {
+  if (!changeInfo) return;
+  if (changeInfo.status === "complete" || REFRESH_CHANGE_KEYS.some((k) => k in changeInfo)) scheduleRefresh();
 }
 
 async function init() {
@@ -2216,10 +2438,10 @@ if (dupCloseNewestButton) dupCloseNewestButton.addEventListener("click", () => c
 if (dupCloseOldestButton) dupCloseOldestButton.addEventListener("click", () => closeAllDuplicates(false));
 if (saveSessionButton) saveSessionButton.addEventListener("click", () => saveSession());
 if (sessionNameInput) sessionNameInput.addEventListener("keydown", (e) => { if (e.key === "Enter") saveSession(); });
-if (undoButton) undoButton.addEventListener("click", () => { chrome.sessions.restore(); hideUndoToast(); });
+if (undoButton) undoButton.addEventListener("click", () => { undoClose(); });
 if (undoDismissButton) undoDismissButton.addEventListener("click", hideUndoToast);
 if (achievementViewBtn) achievementViewBtn.addEventListener("click", () => {
-  chrome.runtime.sendMessage({ type: "achievements:clearPending" });
+  chrome.runtime.sendMessage({ type: "achievements:clearPending" }, () => { void chrome.runtime.lastError; });
   hideAchievementToast();
   window.location.href = "achievements.html";
 });
@@ -2253,17 +2475,47 @@ if (expandAllBtn) expandAllBtn.addEventListener("click", () => {
   bucketList.querySelectorAll("details:not([open])").forEach(d => d.open = true);
 });
 
+/* Delegated tab-row handlers (select / focus / close). Rows are rebuilt on
+   every render, so one listener on the container replaces per-row closures. */
+if (bucketList) bucketList.addEventListener("click", (e) => {
+  const row = e.target.closest("[data-tab-id]");
+  if (!row || !bucketList.contains(row)) return;
+  const tab = allTabs.find((x) => x.id === Number(row.dataset.tabId));
+  if (!tab) return;
+  const btn = e.target.closest("button[data-ui='tab-focus'], button[data-ui='tab-close']");
+  if (btn && row.contains(btn)) {
+    if (btn.dataset.ui === "tab-focus") focusTab(tab); else closeTab(tab);
+    return;
+  }
+  if (e.target.closest("button, a")) return;
+  handleTabSelect(e, tab.id);
+});
+
 /* Keyboard shortcuts */
+const BULK_CLOSE_CONFIRM_THRESHOLD = 5;
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && openGroupMenu) {
     e.preventDefault();
     closeGroupMenu();
     return;
   }
-  if (e.target.matches("input, select, textarea")) return;
-  if ((e.ctrlKey || e.metaKey) && e.key === "a") { e.preventDefault(); selectAllVisible(); }
-  else if (e.key === "Delete" || e.key === "Backspace") { if (selectedTabIds.size) { e.preventDefault(); bulkClose(); } }
-  else if (e.key === "Escape") { deselectAll(); }
+  const target = e.target && e.target.closest ? e.target : document.body;
+  if (target.closest("input, select, textarea, [contenteditable]:not([contenteditable=false]), #dashboard-search-shell, [role=dialog], [role=alertdialog]")) return;
+  if ((e.ctrlKey || e.metaKey) && e.key === "a") {
+    if (target.closest("button, a, summary, [role=button]")) return;
+    e.preventDefault();
+    selectAllVisible();
+  } else if (e.key === "Delete") {
+    if (!selectedTabIds.size || e.repeat) return;
+    e.preventDefault();
+    if (selectedTabIds.size > BULK_CLOSE_CONFIRM_THRESHOLD) {
+      const n = selectedTabIds.size;
+      confirmInPage({ message: t("confirm_close_n_tabs", n), confirmLabel: t("btn_close_n_tabs", n) })
+        .then((ok) => { if (ok) bulkClose(); });
+    } else {
+      bulkClose();
+    }
+  } else if (e.key === "Escape") { deselectAll(); }
 });
 
 document.addEventListener("click", (event) => {
@@ -2288,7 +2540,7 @@ async function refreshSplitViewBanner() {
   if (!splitViewBanner) return;
   if (!settings.featureSplitView) { splitViewBanner.hidden = true; return; }
   try {
-    const res = await new Promise(r => chrome.runtime.sendMessage({ type: "splitView:current" }, r));
+    const res = await sendMessageAsync({ type: "splitView:current" });
     const pair = res && res.pair;
     if (!pair || !pair.left || !pair.right) { splitViewBanner.hidden = true; return; }
     splitViewBanner.hidden = false;
@@ -2324,7 +2576,7 @@ async function detectLanguagesForTabs() {
   const tabIds = allTabs.map(tab => tab.id);
   if (!tabIds.length) return;
   try {
-    const result = await new Promise(r => chrome.runtime.sendMessage({ type: "language:detect", tabIds }, r));
+    const result = await sendMessageAsync({ type: "language:detect", tabIds });
     if (result && result.results) tabLanguages = result.results;
     populateLangFilter();
   } catch { /* ignore */ }
@@ -2356,8 +2608,7 @@ const summaryPending = new Set();
 
 function setupSummaryObserver() {
   if (!settings.aiEnabled || !settings.featureTabSummaries) return;
-  if (summaryObserver) summaryObserver.disconnect();
-  summaryObserver = new IntersectionObserver((entries) => {
+  if (!summaryObserver) summaryObserver = new IntersectionObserver((entries) => {
     const visibleIds = entries
       .filter(e => e.isIntersecting)
       .map(e => Number(e.target.dataset.tabId))
@@ -2365,6 +2616,8 @@ function setupSummaryObserver() {
     if (!visibleIds.length) return;
     visibleIds.forEach(id => summaryPending.add(id));
     chrome.runtime.sendMessage({ type: "summarize:batch", tabIds: visibleIds }, (res) => {
+      void chrome.runtime.lastError;
+      visibleIds.forEach(id => summaryPending.delete(id));
       if (res && res.results) {
         Object.assign(tabSummaries, res.results);
         for (const [id, summary] of Object.entries(res.results)) {
@@ -2375,6 +2628,8 @@ function setupSummaryObserver() {
     });
   }, { rootMargin: "100px" });
 
+  // Rows are rebuilt on every render, so drop stale targets then re-observe.
+  summaryObserver.disconnect();
   bucketList.querySelectorAll("[data-tab-id]").forEach(row => {
     const id = Number(row.dataset.tabId);
     if (tabSummaries[id]) {
@@ -2412,38 +2667,34 @@ function injectLanguageBadges() {
   });
 }
 
-/* ── Post-render hook ── */
-
-const _originalRender = render;
-render = function() {
-  _originalRender();
-  // Apply language filter
-  if (langFilter && langFilter.value && Object.keys(tabLanguages).length) {
-    const lang = langFilter.value;
-    bucketList.querySelectorAll("[data-tab-id]").forEach(row => {
-      const id = Number(row.dataset.tabId);
-      const info = tabLanguages[id];
-      if (info && info.lang && info.lang !== lang) {
-        row.style.display = "none";
-      }
-    });
-  }
-  injectLanguageBadges();
-  setupSummaryObserver();
-};
-
-/* ── Post-loadData hook ── */
-
-const _originalLoadData = loadData;
-loadData = async function() {
-  await _originalLoadData();
-  refreshSplitViewBanner();
-  detectLanguagesForTabs();
-};
+/* Keep the dashboard in sync when settings change elsewhere (settings page,
+   another window, sync). Self-writes are skipped: updateSetting() updates the
+   in-memory value first, so the incoming value already matches. */
+let settingsRefreshTimer = null;
+if (chrome.storage && chrome.storage.onChanged) {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local") return;
+    const relevant = Object.keys(changes).some((key) =>
+      Object.prototype.hasOwnProperty.call(SETTINGS_DEFAULTS, key) &&
+      JSON.stringify(changes[key].newValue) !== JSON.stringify(settings[key])
+    );
+    if (!relevant) return;
+    if (settingsRefreshTimer) clearTimeout(settingsRefreshTimer);
+    settingsRefreshTimer = setTimeout(async () => {
+      settingsRefreshTimer = null;
+      const previousLanguage = settings.language;
+      settings = await loadSettings();
+      if (settings.language !== previousLanguage) await initI18n();
+      normalizeSettings();
+      applySettingsToUI();
+      loadData();
+    }, 250);
+  });
+}
 
 chrome.tabs.onCreated.addListener(scheduleRefresh);
 chrome.tabs.onRemoved.addListener(scheduleRefresh);
-chrome.tabs.onUpdated.addListener(scheduleRefresh);
+chrome.tabs.onUpdated.addListener(onTabUpdated);
 chrome.tabs.onActivated.addListener(scheduleRefresh);
 if (chrome.tabGroups && chrome.tabGroups.onUpdated) chrome.tabGroups.onUpdated.addListener(scheduleRefresh);
 
@@ -2458,13 +2709,22 @@ if (closeLocalhostBtn) {
   closeLocalhostBtn.addEventListener("click", async () => {
     closeLocalhostBtn.disabled = true;
     try {
+      const before = (await chromeCall((cb) => chrome.tabs.query({}, cb))) || [];
       const res = await chrome.runtime.sendMessage({ type: "tabs:closeLocalAndIpHosts" });
+      void chrome.runtime.lastError;
       if (res && res.ok) {
-        const skipped = res.skippedPinned ? ` (${res.skippedPinned} pinned skipped)` : "";
-        showUndoToast(`Closed ${res.closed} localhost / IP tab${res.closed === 1 ? "" : "s"}${skipped}`);
+        const after = (await chromeCall((cb) => chrome.tabs.query({}, cb))) || [];
+        const liveIds = new Set(after.map((tab) => tab.id));
+        const closedTabs = before.filter((tab) => !liveIds.has(tab.id));
+        let msg = t(res.closed === 1 ? "closed_localhost_tab" : "closed_localhost_tabs", res.closed);
+        if (res.skippedPinned) msg += " " + t("closed_localhost_skipped_pinned", res.skippedPinned);
+        showUndoToast(msg, snapshotTabs(closedTabs), closedTabs.length === 0);
       } else {
-        showUndoToast("Couldn't close local tabs.");
+        showUndoToast(t("close_localhost_failed"), null, true);
       }
+    } catch (err) {
+      console.warn("[dashboard] close localhost failed", err);
+      showUndoToast(t("close_localhost_failed"), null, true);
     } finally {
       closeLocalhostBtn.disabled = false;
     }
@@ -2488,8 +2748,11 @@ function isCmdK(e) {
   return e.metaKey || e.ctrlKey;
 }
 
+let searchReturnFocus = null;
+
 function openSearch() {
   if (!dashboardSearchShell || !dashboardSearchInput) return;
+  if (dashboardSearchShell.hidden) searchReturnFocus = document.activeElement;
   dashboardSearchShell.hidden = false;
   dashboardSearchInput.value = "";
   dashboardSearchInput.focus();
@@ -2497,8 +2760,14 @@ function openSearch() {
 }
 function closeSearch() {
   if (!dashboardSearchShell) return;
+  const wasOpen = !dashboardSearchShell.hidden;
   dashboardSearchShell.hidden = true;
+  if (dashboardSearchInput) dashboardSearchInput.removeAttribute("aria-activedescendant");
   if (dashboardSearchResults) while (dashboardSearchResults.firstChild) dashboardSearchResults.removeChild(dashboardSearchResults.firstChild);
+  if (wasOpen && searchReturnFocus && searchReturnFocus.focus && document.contains(searchReturnFocus)) {
+    searchReturnFocus.focus();
+  }
+  searchReturnFocus = null;
 }
 
 /**
@@ -2528,6 +2797,7 @@ function scoreSearchHit(tab, tokens, groupTitleByTabId) {
 async function renderDashboardSearchResults(query) {
   if (!dashboardSearchResults) return;
   while (dashboardSearchResults.firstChild) dashboardSearchResults.removeChild(dashboardSearchResults.firstChild);
+  if (dashboardSearchInput) dashboardSearchInput.removeAttribute("aria-activedescendant");
   const q = (query || "").trim().toLowerCase();
   if (!q) return;
   const tokens = q.split(/\s+/).filter(Boolean);
@@ -2546,7 +2816,7 @@ async function renderDashboardSearchResults(query) {
   if (!scored.length) {
     const empty = document.createElement("div");
     empty.className = "dashboard-search-empty";
-    empty.textContent = "No matches";
+    empty.textContent = t("search_no_matches");
     dashboardSearchResults.appendChild(empty);
     return;
   }
@@ -2555,19 +2825,22 @@ async function renderDashboardSearchResults(query) {
     const row = document.createElement("button");
     row.type = "button";
     row.className = "dashboard-search-row";
-    row.role = "option";
+    row.setAttribute("role", "option");
+    row.id = "dashboard-search-option-" + idx;
+    row.tabIndex = -1;
     row.dataset.tabId = String(tab.id);
     row.dataset.windowId = String(tab.windowId);
     if (idx === 0) {
       row.classList.add("focused");
       row.setAttribute("aria-selected", "true");
+      if (dashboardSearchInput) dashboardSearchInput.setAttribute("aria-activedescendant", row.id);
     } else {
       row.setAttribute("aria-selected", "false");
     }
 
     const titleEl = document.createElement("div");
     titleEl.className = "dashboard-search-title";
-    titleEl.textContent = tab.title || "(untitled)";
+    titleEl.textContent = tab.title || t("untitled");
     row.appendChild(titleEl);
 
     const urlEl = document.createElement("div");
@@ -2594,6 +2867,11 @@ if (dashboardSearchInput) {
   dashboardSearchInput.addEventListener("input", () => renderDashboardSearchResults(dashboardSearchInput.value));
   dashboardSearchInput.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { closeSearch(); return; }
+    if (e.key === "Tab") {
+      // Trap focus: the input is the only tabbable control in the dialog.
+      e.preventDefault();
+      return;
+    }
     if (e.key === "Enter") {
       const focused = dashboardSearchResults && dashboardSearchResults.querySelector(".focused");
       if (focused) {
@@ -2616,6 +2894,7 @@ if (dashboardSearchInput) {
       });
       rows[nextIdx].classList.add("focused");
       rows[nextIdx].setAttribute("aria-selected", "true");
+      dashboardSearchInput.setAttribute("aria-activedescendant", rows[nextIdx].id);
       rows[nextIdx].scrollIntoView({ block: "nearest" });
     }
   });
@@ -2624,8 +2903,7 @@ if (dashboardSearchInput) {
 document.addEventListener("keydown", (e) => {
   if (isCmdK(e)) {
     // Don't hijack Cmd+K when the user is typing in some other field.
-    const tag = (e.target && e.target.tagName) || "";
-    if (tag === "INPUT" || tag === "TEXTAREA") return;
+    if (e.target === dashboardSearchInput) return;
     e.preventDefault();
     openSearch();
   }

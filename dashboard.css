@@ -1189,6 +1189,10 @@ main {
   background: none;
   outline: none;
 }
+.collapse-all-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 
 /* ── Window count badge ── */
 
@@ -1315,6 +1319,10 @@ main {
   background: transparent;
   color: inherit;
   outline: none;
+}
+.dashboard-search-shell input[type="search"]:focus-visible {
+  outline: 2px solid var(--accent, #4a90e2);
+  outline-offset: 2px;
 }
 .dashboard-search-shell input[type="search"]:focus {
   border-color: var(--accent, #4a90e2);
@@ -1504,3 +1512,30 @@ main {
   font-size: 0.78rem;
 }
 .tag-filter-clear:hover { opacity: 1; text-decoration: underline; }
+
+/* ── In-page confirmation dialog ── */
+.confirm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+}
+.confirm-dialog {
+  background: var(--header-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-elevated);
+  padding: 20px;
+  max-width: 360px;
+  width: calc(100% - 32px);
+}
+.confirm-message { margin: 0 0 16px; font-size: 14px; }
+.confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.confirm-actions button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

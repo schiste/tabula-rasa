@@ -337,7 +337,7 @@ function renderSettings(term) {
       card.className = "settings-card";
       const title = document.createElement("div");
       title.className = "feature-title";
-      title.textContent = `${settingLabel} (${setting.key})`;
+      title.textContent = settingLabel;
       const description = document.createElement("div");
       description.className = "feature-description";
       description.textContent = settingDescription;
