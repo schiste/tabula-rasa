@@ -187,3 +187,10 @@ Generated from `feature-registry.js`.
   - Default: 24
   - Default snooze duration in hours.
 
+## Storage
+
+- **Cross-device settings sync** (`featureSettingsSync`)
+  - Type: boolean
+  - Default: false
+  - Opt-in. Mirrors non-identifying preferences to chrome.storage.sync so they follow your Google account across Chrome profiles. Domain budgets and hibernation domain weights are never synced. Turning it off removes the synced copy.
+

@@ -220,7 +220,7 @@ const FEATURE_REGISTRY = [
   {
     id: "closed-history",
     name: "Closed Tab History",
-    description: "Track recently closed tabs and quickly restore them.",
+    description: "Track recently closed tabs, including tabs closed by automations (old-tab cleanup, duplicates, domain budgets), and quickly restore them. Incognito tabs are never recorded.",
     category: "Sessions",
     status: "stable",
     tags: ["closed", "history", "restore"],

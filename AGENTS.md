@@ -36,8 +36,10 @@ These instructions ensure new work stays consistent, private, and stable.
     which is `'self'` from CSP's perspective and makes no new network
     requests. Use the `faviconUrlForTab(tab)` helper in `dashboard.js`
     rather than reaching for `tab.favIconUrl` directly.
-  - Required manifest pieces (already in place): `"favicon"` permission
-    and a `web_accessible_resources` entry for `_favicon/*`.
+  - Required manifest piece (already in place): the `"favicon"` permission.
+    Do **not** add a `web_accessible_resources` entry for `_favicon/*`: extension
+    pages don't need it, and exposing it to `<all_urls>` lets any site detect
+    the extension.
 
 ## Automation safety
 - Any tabs created by the extension (sessions, snooze restore, batch actions) **must be suppressed**

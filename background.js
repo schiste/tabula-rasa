@@ -2774,11 +2774,6 @@ function handleMessage(message, _sender, sendResponse) {
     return true;
   }
 
-  if (message.type === "settings:export") {
-    chrome.storage.local.get(null).then((all) => sendResponse({ ok: true, snapshot: all }));
-    return true;
-  }
-
   if (message.type === "settings:import") {
     importSettingsSnapshot(message.snapshot).then((res) => sendResponse(res));
     return true;

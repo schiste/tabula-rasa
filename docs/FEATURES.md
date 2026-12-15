@@ -87,7 +87,7 @@ Generated from `feature-registry.js`.
 - **Dependency Graph** (dependency-graph) — Track parent→child navigation chains between tabs.
   - Status: experimental
   - Tags: dependency, graph, navigation
-- **Predictive Preload** (predictive-preload) — Pre-render frequently visited pages using Speculation Rules API.
+- **Predictive Preload** (predictive-preload) — Pre-render frequently visited pages using Speculation Rules API. Enabling it asks Chrome for broad host access (permission prompt). Only pages on the same site as the current tab are preloaded.
   - Status: experimental
   - Settings: preloadMinConfidence, preloadMaxUrls
   - UI: popup.html, settings.html
@@ -96,7 +96,7 @@ Generated from `feature-registry.js`.
   - Status: experimental
   - UI: dashboard.html
   - Tags: ai, clustering, topics
-- **Tab Summaries** (tab-summaries) — Generate content summaries for each tab using the Summarizer API.
+- **Tab Summaries** (tab-summaries) — Generate content summaries for each tab using the on-device Summarizer API. Enabling it asks Chrome for host access (permission prompt) so page text can be read locally.
   - Status: experimental
   - UI: dashboard.html
   - Tags: ai, summary
@@ -204,7 +204,7 @@ Generated from `feature-registry.js`.
   - Settings: snoozeDefaultHours
   - UI: settings.html
   - Tags: snooze, restore
-- **Closed Tab History** (closed-history) — Track recently closed tabs and quickly restore them.
+- **Closed Tab History** (closed-history) — Track recently closed tabs, including tabs closed by automations (old-tab cleanup, duplicates, domain budgets), and quickly restore them. Incognito tabs are never recorded.
   - Status: stable
   - Tags: closed, history, restore
 - **Workspace Profiles** (workspaces) — Save and restore named sets of tabs as workspace profiles.
@@ -221,7 +221,7 @@ Generated from `feature-registry.js`.
   - Status: stable
   - UI: settings.html
   - Tags: backup, config, portability
-- **Cross-device settings sync** (settings-cross-device-sync) — Portable settings (feature toggles, hibernation tuning, language, theme, view mode, domain budgets, domain weights) roam through chrome.storage.sync to every Chrome profile signed into the same Google account. Local-only state — closed-tab history, snoozes, sessions, analytics — stays on the device. Conflicts use Chrome's last-write-wins.
+- **Cross-device settings sync** (settings-cross-device-sync) — Opt-in (off by default). When enabled, portable preferences (feature toggles, hibernation tuning, language, theme, view mode) roam through chrome.storage.sync to Chrome profiles signed into the same Google account. Never synced: domain-identifying settings (domain budgets, hibernation domain weights), closed-tab history, snoozes, sessions, workspaces, analytics. Turning it off clears what the extension wrote to sync. Conflicts use Chrome's last-write-wins.
   - Status: stable
   - UI: settings.html
   - Tags: sync, portability, preferences

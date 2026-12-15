@@ -10,3 +10,6 @@ dist/
 node_modules/
 *.zip
 i18n/_pending/
+
+# Claude Code agent worktrees
+.claude/

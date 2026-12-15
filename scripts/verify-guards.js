@@ -33,7 +33,8 @@ const SYNC_ALLOWED = new Set(["settings.js"]);
 const SYNC_IGNORED = new Set(["feature-registry.js", "scripts/verify-guards.js"]);
 
 // Files/dirs excluded from the external URL scan (docs, tests, shared helpers).
-const URL_IGNORED = ["docs", "tests.js", "shared.js", "icons", "AGENTS.md", "scripts/verify-guards.js"];
+// Dev-only files (tests, npm metadata) never ship in the extension, so URL fixtures there are fine.
+const URL_IGNORED = ["docs", "test", "tests.js", "icons", "AGENTS.md", "README.md", "package.json", "package-lock.json", "scripts/verify-guards.js"];
 
 // SVG namespace identifier is not a network request.
 const URL_ALLOWLIST = ["http://www.w3.org/2000/svg"];
@@ -221,7 +222,8 @@ function listFiles(dir) {
   const entries = fs.readdirSync(dir, { withFileTypes: true });
   const results = [];
   for (const entry of entries) {
-    if (entry.name === "node_modules" || entry.name === ".git") continue;
+    // Skip dependencies and dot-directories (.git, .github, .claude agent worktrees, ...).
+    if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       results.push(...listFiles(full));
