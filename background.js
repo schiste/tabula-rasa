@@ -414,12 +414,15 @@ async function handleFocusExisting(tab) {
   const tabs = await tabsQuery({});
   const matches = tabs.filter((candidate) => {
     if (candidate.id === tab.id) return false;
+    if (!!candidate.incognito !== !!tab.incognito) return false;
+    if (wasRecentlyMarked(recentlyHandledTabs, candidate.id, 3000)) return false;
     const candidateKey = normalizeUrl(candidate.url || candidate.pendingUrl, settingsCache.focusExistingMatchMode);
     return candidateKey && candidateKey === key;
   });
 
   if (!matches.length) return false;
   if (tab.pinned && !settingsCache.focusExistingIncludePinned) return false;
+  if (tab.audible) return false;
 
   const target = matches.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
   await focusExistingTab(target);
@@ -874,11 +877,12 @@ function getLastFocusedWindow() {
 
 async function restoreSnooze(snooze) {
   await flushBuffers();
-  return withRestoreGuard(() => restoreSnoozeInner(snooze));
+  const created = await withRestoreGuard(() => restoreSnoozeInner(snooze));
+  return typeof created === "number" ? created : 0;
 }
 
 async function restoreSnoozeInner(snooze) {
-  if (!snooze || !Array.isArray(snooze.tabs) || !snooze.tabs.length) return;
+  if (!snooze || !Array.isArray(snooze.tabs) || !snooze.tabs.length) return 0;
 
   let targetWindow = await getWindow(snooze.windowId);
   if (!targetWindow) {
@@ -886,7 +890,7 @@ async function restoreSnoozeInner(snooze) {
   }
 
   const tabs = snooze.tabs.filter((tab) => tab.url);
-  if (!tabs.length) return;
+  if (!tabs.length) return 0;
 
   let windowId = targetWindow ? targetWindow.id : null;
   const createdItems = [];
@@ -894,7 +898,7 @@ async function restoreSnoozeInner(snooze) {
   if (!windowId) {
     const first = tabs[0];
     const win = await createWindow({ url: first.url, focused: true });
-    if (!win) return;
+    if (!win) return 0;
     windowId = win.id;
     if (win.tabs && win.tabs[0]) {
       createdItems.push({ info: first, tab: win.tabs[0] });
@@ -970,7 +974,8 @@ async function restoreSnoozeInner(snooze) {
     try { await updateTab(activeItem.tab.id, { active: true }); } catch (err) { log("snooze:activate-error", err); }
   }
 
-  incrementAnalytics("snoozeRestored", tabs.length);
+  if (createdItems.length) incrementAnalytics("snoozeRestored", createdItems.length);
+  return createdItems.length;
 }
 
 const restoringSnoozeIds = new Set();
@@ -985,8 +990,9 @@ async function restoreDueSnoozes() {
   for (const item of due) {
     restoringSnoozeIds.add(item.id);
     try {
-      await restoreSnooze(item);
-      restoredIds.push(item.id);
+      const created = await restoreSnooze(item);
+      if (created > 0) restoredIds.push(item.id);
+      else log("snooze:restore-nothing-created", { id: item.id });
     } catch (err) {
       log("snooze:restore-error", err);
     } finally {
@@ -1117,16 +1123,29 @@ function scheduleTabCachePersist() {
 
 function cacheTabForClosure(tab) {
   if (!tab || !tab.id) return;
-  const prev = tabInfoCache.get(tab.id) || {};
-  tabInfoCache.set(tab.id, {
+  const prevEntry = tabInfoCache.get(tab.id);
+  const prev = prevEntry || {};
+  if (tab.incognito) {
+    // Never keep URLs/titles of private tabs, even in session storage.
+    if (!prevEntry || prevEntry.url || prevEntry.title || !prevEntry.incognito) {
+      tabInfoCache.set(tab.id, { incognito: true });
+      scheduleTabCachePersist();
+    }
+    return;
+  }
+  const next = {
     url: String(tab.url || tab.pendingUrl || prev.url || "").slice(0, 2000),
     title: String(tab.title || prev.title || "").slice(0, 300),
     favIconUrl: (tab.favIconUrl && tab.favIconUrl.length < 500) ? tab.favIconUrl : (prev.favIconUrl || ""),
     windowId: tab.windowId,
-    incognito: !!tab.incognito,
+    incognito: false,
     pinned: !!tab.pinned
-  });
-  scheduleTabCachePersist();
+  };
+  tabInfoCache.set(tab.id, next);
+  if (!prevEntry || prevEntry.url !== next.url || prevEntry.title !== next.title ||
+      prevEntry.pinned !== next.pinned || prevEntry.windowId !== next.windowId) {
+    scheduleTabCachePersist();
+  }
 }
 
 async function warmTabCache() {
@@ -1183,9 +1202,12 @@ async function recordClosedTab(tabId, removeInfo) {
  * BEFORE calling chrome.tabs.remove, then removes tabs one by one so a
  * single already-gone tab does not abort the batch. Returns closed ids.
  */
+const closingTabIds = new Set();
+
 async function closeTabsRecorded(tabs, reason) {
-  const list = (tabs || []).filter((t) => t && t.id != null);
+  const list = (tabs || []).filter((t) => t && t.id != null && !closingTabIds.has(t.id));
   if (!list.length) return [];
+  for (const t of list) closingTabIds.add(t.id);
   if (settingsCache.featureClosedHistory) {
     const now = Date.now();
     const entries = [];
@@ -1212,6 +1234,8 @@ async function closeTabsRecorded(tabs, reason) {
       closed.push(t.id);
     } catch (err) {
       log("closeTabs:remove-error", { reason, tabId: t.id, error: String((err && err.message) || err) });
+    } finally {
+      closingTabIds.delete(t.id);
     }
   }));
   return closed;
@@ -1380,6 +1404,7 @@ async function closeLocalAndIpHostTabs() {
     try { host = new URL(url).hostname; } catch { continue; }
     if (!isLocalOrIpHost(host)) continue;
     if (t.pinned) { skippedPinned.push(t.id); continue; }
+    if (t.audible || t.incognito) continue;
     toClose.push(t);
   }
   let closedCount = 0;
@@ -2305,6 +2330,9 @@ async function maybePullSyncedSettings() {
 }
 
 chrome.runtime.onInstalled.addListener(async () => {
+  if (typeof purgeLegacySyncKeys === "function") {
+    Promise.resolve().then(() => purgeLegacySyncKeys()).catch((err) => log("purgeLegacySyncKeys:error", err));
+  }
   // Pull synced settings (opt-in via featureSettingsSync) BEFORE re-filling
   // the cache so portable preferences apply immediately.
   await maybePullSyncedSettings();
@@ -2335,6 +2363,9 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 });
 
 chrome.runtime.onStartup.addListener(async () => {
+  if (typeof purgeLegacySyncKeys === "function") {
+    Promise.resolve().then(() => purgeLegacySyncKeys()).catch((err) => log("purgeLegacySyncKeys:error", err));
+  }
   await maybePullSyncedSettings();
   await reloadSettings();
   await refreshSchedules();
@@ -2531,7 +2562,8 @@ chrome.omnibox.onInputEntered.addListener(async (text) => {
     let tab = null;
     if (/^\d+$/.test(trimmed)) {
       tab = await chrome.tabs.get(parseInt(trimmed, 10)).catch(() => null);
-    } else if (trimmed) {
+    }
+    if (!tab && trimmed) {
       // Typed text without picking a suggestion: jump to the first match.
       const tabs = await tabsQuery({});
       tab = tabs.find((candidate) =>
@@ -2625,7 +2657,7 @@ function handleMessage(message, _sender, sendResponse) {
   }
 
   if (message.type === "autoGroup:applyAll") {
-    applyRulesToAllTabs().then(() => sendResponse({ ok: true }));
+    applyRulesToAllTabs().then(() => sendResponse({ ok: true }), (err) => sendResponse({ ok: false, error: String(err) }));
     return true;
   }
 
@@ -2639,7 +2671,7 @@ function handleMessage(message, _sender, sendResponse) {
   }
 
   if (message.type === "tabs:closeLocalAndIpHosts") {
-    closeLocalAndIpHostTabs().then((result) => sendResponse({ ok: true, ...result }));
+    closeLocalAndIpHostTabs().then((result) => sendResponse({ ok: true, ...result }), (err) => sendResponse({ ok: false, error: String(err) }));
     return true;
   }
 
@@ -2762,7 +2794,7 @@ function handleMessage(message, _sender, sendResponse) {
               log("sessions:group-error", err);
             }
           }
-          reply({ ok: true, count: created.length + (first ? 0 : 1), windowId: win.id });
+          reply({ ok: true, count: created.length, windowId: win.id });
         });
       } catch (err) {
         log("sessions:restore-error", err);
@@ -2771,6 +2803,30 @@ function handleMessage(message, _sender, sendResponse) {
       // Safety net: never leave the caller waiting.
       reply({ ok: false, reason: "unknown" });
     })();
+    return true;
+  }
+
+  // Cross-context session writes (dashboard) go through the worker so they
+  // share the storage mutex with sessions:save.
+  if (message.type === "sessions:put") {
+    const session = message.session;
+    if (!session || typeof session !== "object" || Array.isArray(session) || session.id == null) {
+      sendResponse({ ok: false, error: "invalid session" });
+      return;
+    }
+    updateStorageKey(SESSIONS_KEY, (cur) => {
+      const list = (Array.isArray(cur) ? cur : []).filter((s) => !s || s.id !== session.id);
+      return [session].concat(list).slice(0, 50);
+    }, []).then((next) => sendResponse({ ok: true, sessions: next }),
+      (err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+
+  if (message.type === "sessions:delete") {
+    updateStorageKey(SESSIONS_KEY, (cur) =>
+      (Array.isArray(cur) ? cur : []).filter((s) => !s || s.id !== message.id), [])
+      .then((next) => sendResponse({ ok: true, sessions: next }),
+        (err) => sendResponse({ ok: false, error: String(err) }));
     return true;
   }
 
@@ -2793,15 +2849,27 @@ function handleMessage(message, _sender, sendResponse) {
     getSnoozes().then(async (snoozes) => {
       const target = snoozes.find((item) => item.id === message.id);
       if (!target) { sendResponse({ ok: false }); return; }
+      if (restoringSnoozeIds.has(message.id)) { sendResponse({ ok: false, reason: "in-progress" }); return; }
+      restoringSnoozeIds.add(message.id);
       try {
-        await restoreSnooze(target);
-        await removeSnoozes([message.id]);
-        scheduleSnoozeAlarmIfNeeded();
-        sendResponse({ ok: true });
+        const created = await restoreSnooze(target);
+        if (created > 0) {
+          await removeSnoozes([message.id]);
+          scheduleSnoozeAlarmIfNeeded();
+          sendResponse({ ok: true });
+        } else {
+          log("snooze:restore-nothing-created", { id: message.id });
+          sendResponse({ ok: false, reason: "no-tabs-created" });
+        }
       } catch (err) {
         log("snooze:restore-error", err);
         sendResponse({ ok: false });
+      } finally {
+        restoringSnoozeIds.delete(message.id);
       }
+    }).catch((err) => {
+      log("snooze:restore-error", err);
+      try { sendResponse({ ok: false, error: String(err) }); } catch {}
     });
     return true;
   }
@@ -2810,7 +2878,7 @@ function handleMessage(message, _sender, sendResponse) {
     removeSnoozes([message.id]).then(() => {
       scheduleSnoozeAlarmIfNeeded();
       sendResponse({ ok: true });
-    });
+    }).catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;
   }
 
