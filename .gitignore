@@ -7,3 +7,6 @@
 # Build output
 dist/
 *.profraw
+node_modules/
+*.zip
+i18n/_pending/

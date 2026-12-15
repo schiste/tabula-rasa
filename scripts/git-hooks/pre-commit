@@ -11,7 +11,10 @@
 #      for `docs/FEATURES.md` and `docs/SETTINGS.md`. If running the doc
 #      generator changes them, the committed docs are stale and we block.
 #
-# Both gates exit non-zero on failure to abort the commit. Pass an env var
+# Further gates: guard checks (scripts/verify-guards.js) and, when node_modules
+# is installed, the npm test suite.
+#
+# All gates exit non-zero on failure to abort the commit. Pass an env var
 # `SKIP_TABULA_HOOKS=1` to bypass (for emergency commits only).
 
 set -e
@@ -45,6 +48,21 @@ if [ "$before_features" != "$after_features" ] || [ "$before_settings" != "$afte
   echo "[pre-commit]   git add docs/FEATURES.md docs/SETTINGS.md" >&2
   echo "[pre-commit] and retry the commit." >&2
   exit 1
+fi
+
+
+# Gate 3: guard checks (privacy/CSP, header nav, storage and URL rules).
+if ! node scripts/verify-guards.js; then
+  echo "[pre-commit] verify-guards failed. See FAIL lines above." >&2
+  exit 1
+fi
+
+# Gate 4: unit tests, only when dependencies are installed.
+if [ -d node_modules ] && [ -f package.json ]; then
+  if ! npm test --silent; then
+    echo "[pre-commit] npm test failed. Fix the tests or bypass with SKIP_TABULA_HOOKS=1." >&2
+    exit 1
+  fi
 fi
 
 exit 0
