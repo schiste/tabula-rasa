@@ -220,7 +220,7 @@ const FEATURE_REGISTRY = [
   {
     id: "closed-history",
     name: "Closed Tab History",
-    description: "Track recently closed tabs and quickly restore them.",
+    description: "Track recently closed tabs, including tabs closed by automations (old-tab cleanup, duplicates, domain budgets), and quickly restore them. Incognito tabs are never recorded.",
     category: "Sessions",
     status: "stable",
     tags: ["closed", "history", "restore"],
@@ -336,7 +336,7 @@ const FEATURE_REGISTRY = [
   {
     id: "predictive-preload",
     name: "Predictive Preload",
-    description: "Pre-render frequently visited pages using Speculation Rules API.",
+    description: "Pre-render frequently visited pages using Speculation Rules API. Enabling it asks Chrome for broad host access (permission prompt). Only pages on the same site as the current tab are preloaded.",
     category: "Insights",
     status: "experimental",
     tags: ["predictive", "preload", "patterns", "performance"],
@@ -361,7 +361,7 @@ const FEATURE_REGISTRY = [
   {
     id: "tab-summaries",
     name: "Tab Summaries",
-    description: "Generate content summaries for each tab using the Summarizer API.",
+    description: "Generate content summaries for each tab using the on-device Summarizer API. Enabling it asks Chrome for host access (permission prompt) so page text can be read locally.",
     category: "Insights",
     status: "experimental",
     tags: ["ai", "summary"],
@@ -441,11 +441,12 @@ const FEATURE_REGISTRY = [
   {
     id: "settings-cross-device-sync",
     name: "Cross-device settings sync",
-    description: "Portable settings (feature toggles, hibernation tuning, language, theme, view mode, domain budgets, domain weights) roam through chrome.storage.sync to every Chrome profile signed into the same Google account. Local-only state — closed-tab history, snoozes, sessions, analytics — stays on the device. Conflicts use Chrome's last-write-wins.",
+    description: "Opt-in (off by default). When enabled, portable preferences (feature toggles, hibernation tuning, language, theme, view mode) roam through chrome.storage.sync to Chrome profiles signed into the same Google account. Never synced: domain-identifying settings (domain budgets, hibernation domain weights), closed-tab history, snoozes, sessions, workspaces, analytics. Turning it off clears what the extension wrote to sync. Conflicts use Chrome's last-write-wins.",
     category: "Storage",
     status: "stable",
     tags: ["sync", "portability", "preferences"],
-    toggleable: false,
+    settingsKey: "featureSettingsSync",
+    toggleable: true,
     tier: "core",
     ui: ["settings.html"]
   },
@@ -807,6 +808,14 @@ const SETTINGS_DOCS = [
     type: "object",
     defaultValue: {},
     category: "Memory"
+  },
+  {
+    key: "featureSettingsSync",
+    label: "Cross-device settings sync",
+    description: "Opt-in. Mirrors non-identifying preferences to chrome.storage.sync so they follow your Google account across Chrome profiles. Domain budgets and hibernation domain weights are never synced. Turning it off removes the synced copy.",
+    type: "boolean",
+    defaultValue: false,
+    category: "Storage"
   },
   {
     key: "hibernateNotifyOnCycle",

@@ -360,7 +360,12 @@ async function loadLive() {
 }
 
 async function captureSnapshot() {
-  const res = await chrome.runtime.sendMessage({ type: "analytics:snapshot" });
+  let res = null;
+  try {
+    res = await chrome.runtime.sendMessage({ type: "analytics:snapshot" });
+  } catch (err) {
+    console.warn("analytics:snapshot failed", err);
+  }
   if (!res || !res.ok) {
     showStatus(t("analytics_snapshot_failed"), "error");
     return;
@@ -381,7 +386,12 @@ async function renderHeatmap(rangeDays) {
   const settings = await loadSettings();
   if (!settings.featureHeatmap) return;
 
-  const res = await chrome.runtime.sendMessage({ type: "heatmap:get", rangeDays });
+  let res = null;
+  try {
+    res = await chrome.runtime.sendMessage({ type: "heatmap:get", rangeDays });
+  } catch (err) {
+    console.warn("heatmap:get failed", err);
+  }
   if (!res || !res.ok) return;
   const heatmap = res.heatmap || {};
   const panel = document.getElementById("heatmap-panel");
@@ -535,7 +545,12 @@ function clearChildren(node) {
 
 async function renderHibernatePanel() {
   if (!hibernateSummaryEl) return;
-  const res = await chrome.runtime.sendMessage({ type: "activityLog:list" });
+  let res = null;
+  try {
+    res = await chrome.runtime.sendMessage({ type: "activityLog:list" });
+  } catch (err) {
+    console.warn("activityLog:list failed", err);
+  }
   const log = (res && res.ok && Array.isArray(res.log)) ? res.log : [];
   const events = log.filter(e => e && e.action === "hibernate:auto");
 
@@ -574,7 +589,7 @@ async function renderHibernatePanel() {
   if (!sorted.length) {
     const empty = document.createElement("div");
     empty.className = "panel-empty";
-    empty.textContent = "No refusals recorded — every attempted discard succeeded.";
+    empty.textContent = t("analytics_hibernate_no_refusals");
     hibernateRefusalsEl.appendChild(empty);
   } else {
     const maxCount = sorted[0][1];
@@ -586,7 +601,7 @@ async function renderHibernatePanel() {
       labelEl.className = "panel-list-label";
       labelEl.style.fontFamily = "ui-monospace, SFMono-Regular, monospace";
       labelEl.style.fontSize = "0.85em";
-      labelEl.textContent = reason || "(unknown)";
+      labelEl.textContent = reason || t("analytics_unknown_reason");
 
       const barEl = document.createElement("div");
       barEl.className = "panel-list-bar";
@@ -614,7 +629,7 @@ async function renderHibernatePanel() {
   if (!recent.length) {
     const empty = document.createElement("div");
     empty.className = "panel-empty";
-    empty.textContent = "No hibernation cycles yet — enable Smart Hibernate in Settings.";
+    empty.textContent = t("analytics_hibernate_no_cycles");
     hibernateRecentEl.appendChild(empty);
   } else {
     for (const ev of recent) {
@@ -629,11 +644,11 @@ async function renderHibernatePanel() {
 
       const levelEl = document.createElement("div");
       levelEl.className = "panel-list-meta";
-      levelEl.textContent = `level: ${d.reason || "-"}`;
+      levelEl.textContent = t("analytics_hibernate_level", d.reason || "-");
 
       const countsEl = document.createElement("div");
       countsEl.className = "panel-list-meta";
-      countsEl.textContent = `attempted ${formatNumber(d.attempted || 0)} / succeeded ${formatNumber(d.succeeded || 0)} / refused ${formatNumber(d.refused || 0)}`;
+      countsEl.textContent = t("analytics_hibernate_counts", formatNumber(d.attempted || 0), formatNumber(d.succeeded || 0), formatNumber(d.refused || 0));
 
       row.appendChild(tsEl);
       row.appendChild(levelEl);

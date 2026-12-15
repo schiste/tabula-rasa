@@ -469,7 +469,10 @@ footer {
 .session-picker-row:last-child { border-bottom: 0; }
 .session-picker-row:hover, .session-picker-row:focus-visible {
   background: var(--accent-subtle);
-  outline: none;
+}
+.session-picker-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .session-picker-title {
   font-size: 12px;

@@ -326,6 +326,22 @@ body[data-page="analytics"] .panel-header-meta {
   border-radius: 8px;
 }
 
+.help-text {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.page-status {
+  position: fixed;
+  inset-block-end: 16px;
+  inset-inline-end: 16px;
+  max-width: 360px;
+  z-index: 50;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+}
+
 .status-message--error {
   color: var(--danger);
   background: var(--danger-subtle);
@@ -579,6 +595,7 @@ input {
   border: 1px solid var(--border);
   background: var(--bg-input);
   color: var(--text);
+  /* Default outline removed only because :focus-visible below restores it. */
   outline: none;
   transition: border-color 160ms ease, box-shadow 160ms ease, background 160ms ease;
 }
@@ -657,6 +674,7 @@ button:active {
 
 button:focus-visible,
 select:focus-visible,
+textarea:focus-visible,
 input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -1045,4 +1063,14 @@ input:focus-visible {
     transition: none !important;
     scroll-behavior: auto !important;
   }
+}
+
+.status-message[data-kind="error"] {
+  color: var(--danger);
+  background: var(--danger-subtle);
+}
+
+.feature-toggle input:focus-visible + .toggle-slider {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }

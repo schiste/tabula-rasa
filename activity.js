@@ -32,7 +32,12 @@ function getActionLabel(action) {
 }
 
 async function loadEvents() {
-  const res = await chrome.runtime.sendMessage({ type: "activityLog:list" });
+  let res = null;
+  try {
+    res = await chrome.runtime.sendMessage({ type: "activityLog:list" });
+  } catch (err) {
+    console.warn("activityLog:list failed", err);
+  }
   allEvents = (res && res.ok && Array.isArray(res.log)) ? res.log : [];
   renderEvents();
 }
@@ -132,7 +137,11 @@ exportButton.addEventListener("click", () => {
 });
 
 clearButton.addEventListener("click", async () => {
-  await chrome.runtime.sendMessage({ type: "activityLog:clear" });
+  try {
+    await chrome.runtime.sendMessage({ type: "activityLog:clear" });
+  } catch (err) {
+    console.warn("activityLog:clear failed", err);
+  }
   allEvents = [];
   renderEvents();
 });
@@ -140,7 +149,12 @@ clearButton.addEventListener("click", async () => {
 /* ── Closed Tab History ── */
 
 async function loadClosedHistory() {
-  const res = await chrome.runtime.sendMessage({ type: "closedHistory:list" });
+  let res = null;
+  try {
+    res = await chrome.runtime.sendMessage({ type: "closedHistory:list" });
+  } catch (err) {
+    console.warn("closedHistory:list failed", err);
+  }
   const history = (res && res.ok && Array.isArray(res.history)) ? res.history : [];
   renderClosedHistory(history);
 }
@@ -186,7 +200,11 @@ function renderClosedHistory(history) {
     btn.textContent = t("btn_restore");
     btn.setAttribute("data-tooltip", t("tooltip_restore_closed"));
     btn.addEventListener("click", async () => {
-      await chrome.runtime.sendMessage({ type: "closedHistory:restore", id: entry.id });
+      try {
+        await chrome.runtime.sendMessage({ type: "closedHistory:restore", id: entry.id });
+      } catch (err) {
+        console.warn("closedHistory:restore failed", err);
+      }
       loadClosedHistory();
     });
     actions.appendChild(btn);
@@ -198,7 +216,11 @@ function renderClosedHistory(history) {
 }
 
 closedHistoryClearButton.addEventListener("click", async () => {
-  await chrome.runtime.sendMessage({ type: "closedHistory:clear" });
+  try {
+    await chrome.runtime.sendMessage({ type: "closedHistory:clear" });
+  } catch (err) {
+    console.warn("closedHistory:clear failed", err);
+  }
   renderClosedHistory([]);
 });
 

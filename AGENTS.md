@@ -5,6 +5,9 @@ These instructions ensure new work stays consistent, private, and stable.
 ## Core principles
 - **Privacy-first**: no external network calls or remote assets. Keep everything local.
 - **Local-only storage**: use `chrome.storage.local` for settings, sessions, analytics, snoozes.
+  - Sole exception: `chrome.storage.sync` is allowed ONLY for the opt-in "Cross-device settings sync" feature
+    (setting `featureSettingsSync`, default off). It must never sync domain names, URLs, or history,
+    and its code lives only in `settings.js`.
 - **Single source of truth**: all features and settings are documented in `feature-registry.js`.
 
 ## Feature registry & docs (must follow)
@@ -33,14 +36,18 @@ These instructions ensure new work stays consistent, private, and stable.
     which is `'self'` from CSP's perspective and makes no new network
     requests. Use the `faviconUrlForTab(tab)` helper in `dashboard.js`
     rather than reaching for `tab.favIconUrl` directly.
-  - Required manifest pieces (already in place): `"favicon"` permission
-    and a `web_accessible_resources` entry for `_favicon/*`.
+  - Required manifest piece (already in place): the `"favicon"` permission.
+    Do **not** add a `web_accessible_resources` entry for `_favicon/*`: extension
+    pages don't need it, and exposing it to `<all_urls>` lets any site detect
+    the extension.
 
 ## Automation safety
 - Any tabs created by the extension (sessions, snooze restore, batch actions) **must be suppressed**
   to avoid auto-close/auto-group feedback loops:
   - Send `chrome.runtime.sendMessage({ type: "tabs:suppress", tabIds })` as soon as IDs exist.
 - If you add new automation, ensure it respects suppression and pinned-tab safety settings.
+- Any extension-initiated tab close must record closed history before removal (via `closeTabsRecorded`), must never close audible or incognito tabs, and must never close pinned tabs unless the user explicitly opted in through an `*IncludePinned` setting (default off).
+- Never bind the Backspace key to destructive actions.
 
 ## Settings consistency
 - All new settings must:
@@ -72,6 +79,9 @@ These instructions ensure new work stays consistent, private, and stable.
     2. `node scripts/generate-docs.js` — blocks if the generated docs would
        differ from what's committed (i.e., the registry changed but
        `docs/FEATURES.md` / `docs/SETTINGS.md` weren't re-staged).
+    3. `node scripts/verify-guards.js` — blocks on privacy, CSP, header, and storage violations.
+    4. `npm test` — only when `node_modules` is present.
+  Run `npm run check` to execute the same guard checks manually before committing.
 - Bypass for emergency commits: `SKIP_TABULA_HOOKS=1 git commit …`.
 
 ## Analytics

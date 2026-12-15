@@ -7,3 +7,9 @@
 # Build output
 dist/
 *.profraw
+node_modules/
+*.zip
+i18n/_pending/
+
+# Claude Code agent worktrees
+.claude/

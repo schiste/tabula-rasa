@@ -72,7 +72,7 @@ function setLocal(key, value) {
 
 const TRACKING_PARAMS = new Set([
   "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
-  "gclid", "fbclid", "yclid", "mc_cid", "mc_eid", "ref"
+  "gclid", "fbclid", "yclid", "mc_cid", "mc_eid"
 ]);
 
 function isTrackingParam(key) {
@@ -81,14 +81,37 @@ function isTrackingParam(key) {
   return TRACKING_PARAMS.has(lower);
 }
 
+/* A hash that looks like client-side routing ("#/x", "#!/x", "#inbox/abc")
+ * identifies a distinct page in SPAs (Gmail, Notion, etc.); plain anchors
+ * like "#section-2" do not. */
+/* Text-fragment directives ("#:~:text=...") are not part of the page
+ * identity. Strips everything from ":~:"; a leftover "#" counts as no hash. */
+function stripTextFragment(hash) {
+  if (!hash) return "";
+  const idx = hash.indexOf(":~:");
+  const out = idx >= 0 ? hash.slice(0, idx) : hash;
+  return out === "#" ? "" : out;
+}
+
+function isRoutingHash(hash) {
+  hash = stripTextFragment(hash);
+  if (!hash || hash === "#") return false;
+  return hash.startsWith("#/") || hash.startsWith("#!") || hash.includes("/");
+}
+
+/* Modes: "exact" and "ignoreQuery" keep the hash; "ignoreHash" drops it;
+ * "ignoreTracking" (default) drops tracking params and plain anchors but
+ * keeps routing-style hashes. */
 function normalizeUrl(rawUrl, mode) {
   if (!rawUrl) return null;
   try {
     const url = new URL(rawUrl);
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
 
-    if (mode === "ignoreHash" || mode === "ignoreTracking") {
+    if (mode === "ignoreHash" || (mode === "ignoreTracking" && !isRoutingHash(url.hash))) {
       url.hash = "";
+    } else if (mode !== "exact") {
+      url.hash = stripTextFragment(url.hash);
     }
 
     if (mode === "ignoreQuery") {
@@ -106,7 +129,7 @@ function normalizeUrl(rawUrl, mode) {
     }
 
     const normalized = `${url.origin}${url.pathname}${url.search}`;
-    return normalized.replace(/\/$/, "");
+    return normalized.replace(/\/$/, "") + url.hash;
   } catch {
     return null;
   }
@@ -416,4 +439,26 @@ function fuzzyMatch(query, text) {
     if (t[ti] === q[qi]) qi++;
   }
   return qi === q.length;
+}
+
+/* CommonJS export for Node-based tests; inert in browsers and workers. */
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    TRACKING_PARAMS,
+    MULTI_PART_TLDS,
+    isTrackingParam,
+    isRoutingHash,
+    normalizeUrl,
+    isWebUrl,
+    isSkippableUrl,
+    collapseHostname,
+    getDomainFromUrl,
+    getHostname,
+    formatDateTime,
+    buildDomainBuckets,
+    buildGroupBuckets,
+    sortTabsByLastAccessed,
+    getFeature,
+    fuzzyMatch
+  };
 }
