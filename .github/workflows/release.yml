@@ -1,0 +1,79 @@
+name: Release
+
+# Uploads a DRAFT to the Chrome Web Store. It never publishes: submit the
+# draft for review manually in the Developer Dashboard.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and validate only (skip auth and upload)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    environment: chrome-web-store
+    env:
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check:i18n
+      - run: npm run check:guards
+      - run: npm run check:docs
+      - run: npm run lint
+      - run: npm test
+      - name: Real uploads only from a version tag
+        if: env.DRY_RUN != 'true' && github.ref_type != 'tag'
+        run: |
+          echo "::error::Uploads run only from a v* tag. Use dry_run for manual runs on branches."
+          exit 1
+      - name: Check tag matches manifest version
+        if: github.ref_type == 'tag'
+        run: npm run release:check -- "$GITHUB_REF_NAME"
+      - name: Build zip
+        run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tabula-rasa-zip
+          path: dist/*.zip
+          if-no-files-found: error
+      - name: Dry-run upload validation
+        if: env.DRY_RUN == 'true'
+        env:
+          CWS_ACCESS_TOKEN: dry-run
+          CWS_PUBLISHER_ID: dry-run
+          CWS_EXTENSION_ID: dry-run
+        run: node scripts/cws-upload.js --dry-run dist/*.zip
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        id: auth
+        if: env.DRY_RUN != 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+          access_token_lifetime: 600s
+      - name: Upload draft to Chrome Web Store
+        if: env.DRY_RUN != 'true'
+        env:
+          CWS_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: ${{ vars.CWS_EXTENSION_ID }}
+        run: node scripts/cws-upload.js dist/*.zip

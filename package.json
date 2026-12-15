@@ -5,6 +5,10 @@
   "scripts": {
     "test": "node --test \"test/**/*.test.js\"",
     "lint": "eslint .",
+    "build": "node scripts/build-zip.js",
+    "version:bump": "node scripts/bump-version.js",
+    "release:check": "node scripts/check-release-version.js",
+    "release:upload": "node scripts/cws-upload.js",
     "check:i18n": "node scripts/check-i18n.js",
     "check:guards": "node scripts/verify-guards.js",
     "check:docs": "node scripts/generate-docs.js && git diff --exit-code docs/",
