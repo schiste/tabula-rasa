@@ -46,7 +46,7 @@ These instructions ensure new work stays consistent, private, and stable.
   to avoid auto-close/auto-group feedback loops:
   - Send `chrome.runtime.sendMessage({ type: "tabs:suppress", tabIds })` as soon as IDs exist.
 - If you add new automation, ensure it respects suppression and pinned-tab safety settings.
-- Any extension-initiated tab close must record closed history before removal, and must never close pinned or audible tabs.
+- Any extension-initiated tab close must record closed history before removal (via `closeTabsRecorded`), must never close audible or incognito tabs, and must never close pinned tabs unless the user explicitly opted in through an `*IncludePinned` setting (default off).
 - Never bind the Backspace key to destructive actions.
 
 ## Settings consistency

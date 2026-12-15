@@ -2816,7 +2816,9 @@ function handleMessage(message, _sender, sendResponse) {
     }
     updateStorageKey(SESSIONS_KEY, (cur) => {
       const list = (Array.isArray(cur) ? cur : []).filter((s) => !s || s.id !== session.id);
-      return [session].concat(list).slice(0, 50);
+      // No cap: dashboard-saved sessions were never capped, so trimming here
+      // would silently delete a user's oldest sessions on their next save.
+      return [session].concat(list);
     }, []).then((next) => sendResponse({ ok: true, sessions: next }),
       (err) => sendResponse({ ok: false, error: String(err) }));
     return true;
