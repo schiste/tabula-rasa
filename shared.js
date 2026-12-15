@@ -84,7 +84,17 @@ function isTrackingParam(key) {
 /* A hash that looks like client-side routing ("#/x", "#!/x", "#inbox/abc")
  * identifies a distinct page in SPAs (Gmail, Notion, etc.); plain anchors
  * like "#section-2" do not. */
+/* Text-fragment directives ("#:~:text=...") are not part of the page
+ * identity. Strips everything from ":~:"; a leftover "#" counts as no hash. */
+function stripTextFragment(hash) {
+  if (!hash) return "";
+  const idx = hash.indexOf(":~:");
+  const out = idx >= 0 ? hash.slice(0, idx) : hash;
+  return out === "#" ? "" : out;
+}
+
 function isRoutingHash(hash) {
+  hash = stripTextFragment(hash);
   if (!hash || hash === "#") return false;
   return hash.startsWith("#/") || hash.startsWith("#!") || hash.includes("/");
 }
@@ -100,6 +110,8 @@ function normalizeUrl(rawUrl, mode) {
 
     if (mode === "ignoreHash" || (mode === "ignoreTracking" && !isRoutingHash(url.hash))) {
       url.hash = "";
+    } else if (mode !== "exact") {
+      url.hash = stripTextFragment(url.hash);
     }
 
     if (mode === "ignoreQuery") {

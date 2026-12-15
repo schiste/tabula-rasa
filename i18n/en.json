@@ -855,7 +855,7 @@
   "label_export_include_history": "Include history and activity log",
   "help_export_include_history": "Closed-tab history, activity log and analytics. Off by default: these may reveal sites you visited.",
   "label_settings_sync": "Sync preferences across devices",
-  "help_settings_sync": "Off by default. Syncs toggles and tuning through your Google account. Domain budgets and domain weights are never synced.",
+  "help_settings_sync": "Off by default. Syncs toggles and tuning through your Google account. Domain budgets and domain weights are never synced. Turning this off removes the synced copy from all your devices.",
   "help_predictive_preload": "Asks for site access permission. Only pages on the same site as the current tab are preloaded.",
   "help_ai_tab_summaries": "Asks for site access permission so page text can be summarized on your device.",
   "permission_denied": "Permission denied. The feature stays off.",

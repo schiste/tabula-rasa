@@ -137,3 +137,18 @@ test("fuzzyMatch", () => {
   assert.ok(!S.fuzzyMatch("test", ""));
   assert.ok(!S.fuzzyMatch("test", null));
 });
+
+test("normalizeUrl: text-fragment directive containing a slash is ignored", () => {
+  assert.equal(S.normalizeUrl("https://a.com/p#:~:text=a/b", "ignoreTracking"), "https://a.com/p");
+  assert.equal(S.normalizeUrl("https://a.com/p#:~:text=a/b", "ignoreQuery"), "https://a.com/p");
+  assert.equal(S.normalizeUrl("https://a.com/p#/route:~:text=x", "ignoreTracking"), "https://a.com/p#/route");
+});
+
+test("normalizeUrl: routing hash kept, plain anchor dropped in ignoreTracking", () => {
+  assert.equal(S.normalizeUrl("https://a.com/p#/route", "ignoreTracking"), "https://a.com/p#/route");
+  assert.equal(S.normalizeUrl("https://a.com/p#section", "ignoreTracking"), "https://a.com/p");
+});
+
+test("normalizeUrl: exact keeps the hash", () => {
+  assert.equal(S.normalizeUrl("https://a.com/p#section", "exact"), "https://a.com/p#section");
+});
