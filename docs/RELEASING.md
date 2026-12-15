@@ -64,13 +64,13 @@ gcloud iam workload-identity-pools providers create-oidc "$PROVIDER" \
 gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" \
   --role="roles/iam.workloadIdentityUser" \
   --member="principalSet://iam.googleapis.com/projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/$POOL/attribute.repository/$REPO"
-
-# Needed for token_format: access_token (verify: the auth action's README says the
-# service account must be able to mint tokens for itself)
-gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" \
-  --role="roles/iam.serviceAccountTokenCreator" \
-  --member="serviceAccount:$SA_EMAIL"
 ```
+
+`roles/iam.workloadIdentityUser` is the only binding needed: per the
+google-github-actions/auth README, it is what allows the pool to generate OAuth
+access tokens (`token_format: access_token`) for the service account. Do **not**
+grant the service account `roles/iam.serviceAccountTokenCreator` on itself; that is
+only required for the JSON-key alternative (section g).
 
 Values for GitHub (section d):
 
@@ -80,10 +80,11 @@ gcloud iam workload-identity-pools providers describe "$PROVIDER" \
   --location=global --workload-identity-pool="$POOL" --format='value(name)'   # GCP_WIF_PROVIDER
 ```
 
-Verify: depending on org policy you may need to enable billing, or the `iamcredentials.googleapis.com`
-API (included above). Verify the exact requirements against the
-[google-github-actions/auth README](https://github.com/google-github-actions/auth), section
-"Workload Identity Federation" and "access token".
+New pools, providers and IAM bindings can take up to 5 minutes to propagate; an
+auth failure right after setup is usually just that. If your organization enforces
+extra policies (e.g. billing on new projects), apply them first. Reference:
+[google-github-actions/auth README](https://github.com/google-github-actions/auth)
+("Workload Identity Federation through a Service Account").
 
 ## (c) Register the service account in the Chrome Web Store
 

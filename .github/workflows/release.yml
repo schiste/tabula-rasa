@@ -38,6 +38,11 @@ jobs:
       - run: npm run check:docs
       - run: npm run lint
       - run: npm test
+      - name: Real uploads only from a version tag
+        if: env.DRY_RUN != 'true' && github.ref_type != 'tag'
+        run: |
+          echo "::error::Uploads run only from a v* tag. Use dry_run for manual runs on branches."
+          exit 1
       - name: Check tag matches manifest version
         if: github.ref_type == 'tag'
         run: npm run release:check -- "$GITHUB_REF_NAME"
@@ -64,6 +69,7 @@ jobs:
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
           token_format: access_token
           access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+          access_token_lifetime: 600s
       - name: Upload draft to Chrome Web Store
         if: env.DRY_RUN != 'true'
         env:
