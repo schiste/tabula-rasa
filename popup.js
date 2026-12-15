@@ -10,6 +10,18 @@ function showFeedback(text) {
   feedbackTimer = setTimeout(() => { feedbackEl.hidden = true; }, 2500);
 }
 
+/** sendMessage that never rejects: reads lastError, shows a failure notice. */
+async function sendMessageSafe(message) {
+  try {
+    return await chrome.runtime.sendMessage(message);
+  } catch (err) {
+    void chrome.runtime.lastError;
+    console.warn("[popup] message failed", message && message.type, err);
+    showFeedback(t("popup_feedback_failed"));
+    return undefined;
+  }
+}
+
 /* ── Tab count ── */
 async function updateTabCount() {
   const tabs = await tabsQuery({});
@@ -36,7 +48,7 @@ document.getElementById("action-close-duplicates").addEventListener("click", asy
     }
   }
   if (toClose.length) {
-    chrome.tabs.remove(toClose);
+    chrome.tabs.remove(toClose, () => { void chrome.runtime.lastError; });
     showFeedback(t("closed_dup_tabs_plural", toClose.length));
   } else {
     showFeedback(t("empty_no_duplicates"));
@@ -48,7 +60,7 @@ document.getElementById("action-snooze").addEventListener("click", async () => {
   const [activeTab] = await tabsQuery({ active: true, currentWindow: true });
   if (!activeTab) return;
   const hours = settings.snoozeDefaultHours || 24;
-  await chrome.runtime.sendMessage({
+  await sendMessageSafe({
     type: "snooze:create",
     tabIds: [activeTab.id],
     windowId: activeTab.windowId,
@@ -62,7 +74,7 @@ document.getElementById("action-discard").addEventListener("click", async () => 
   const tabs = await tabsQuery({});
   const ids = tabs.filter((t) => !t.active && !t.discarded).map((t) => t.id);
   if (ids.length) {
-    await chrome.runtime.sendMessage({ type: "discard:run", tabIds: ids });
+    await sendMessageSafe({ type: "discard:run", tabIds: ids });
     showFeedback(t("popup_feedback_discarded", ids.length));
   } else {
     showFeedback(t("popup_feedback_nothing"));
@@ -75,7 +87,7 @@ document.getElementById("action-discard").addEventListener("click", async () => 
 // dashboard never read, so saved sessions were invisible there).
 document.getElementById("action-save-session").addEventListener("click", async () => {
   const name = t("session_default_name", new Date().toLocaleDateString());
-  const res = await chrome.runtime.sendMessage({ type: "sessions:save", name });
+  const res = await sendMessageSafe({ type: "sessions:save", name });
   if (res && res.ok) {
     showFeedback(t("popup_feedback_session_saved"));
   }
@@ -136,7 +148,7 @@ async function openSessionPicker() {
   if (!sessionPicker) return;
   // Toggle: clicking the button again with the picker open hides it.
   if (!sessionPicker.hidden) { hideSessionPicker(true); return; }
-  const res = await chrome.runtime.sendMessage({ type: "sessions:list" });
+  const res = await sendMessageSafe({ type: "sessions:list" });
   const sessions = (res && res.sessions) || [];
   sessionPicker.textContent = "";
   if (!sessions.length) {
@@ -160,7 +172,7 @@ async function openSessionPicker() {
       meta.textContent = formatSessionMeta(s.count, s.createdAt);
       row.append(title, meta);
       row.addEventListener("click", async () => {
-        const r = await chrome.runtime.sendMessage({ type: "sessions:restore", id: s.id });
+        const r = await sendMessageSafe({ type: "sessions:restore", id: s.id });
         hideSessionPicker(false);
         if (r && r.ok) {
           showFeedback(t("popup_feedback_session_restored", r.count));
@@ -198,7 +210,7 @@ document.addEventListener("mousedown", (e) => {
 // drives).
 const closeLocalBtn = document.getElementById("action-close-local");
 if (closeLocalBtn) closeLocalBtn.addEventListener("click", async () => {
-  const res = await chrome.runtime.sendMessage({ type: "tabs:closeLocalAndIpHosts" });
+  const res = await sendMessageSafe({ type: "tabs:closeLocalAndIpHosts" });
   if (res && res.ok) {
     const n = res.closed || 0;
     if (n > 0) showFeedback(t("popup_feedback_closed_local", n));
@@ -222,7 +234,7 @@ document.getElementById("action-sort-domain").addEventListener("click", async ()
   });
   const startIndex = ungrouped.reduce((min, t) => Math.min(min, t.index), Infinity);
   for (let i = 0; i < sorted.length; i++) {
-    await new Promise((r) => chrome.tabs.move(sorted[i].id, { index: startIndex + i }, r));
+    await new Promise((r) => chrome.tabs.move(sorted[i].id, { index: startIndex + i }, () => { void chrome.runtime.lastError; r(); }));
   }
   showFeedback(t("popup_feedback_sorted"));
 });
@@ -237,7 +249,7 @@ function hostOf(tab) {
 
 // Group old tabs
 document.getElementById("action-group-old").addEventListener("click", async () => {
-  await chrome.runtime.sendMessage({ type: "oldTabs:run" });
+  await sendMessageSafe({ type: "oldTabs:run" });
   showFeedback(t("popup_feedback_grouped_old"));
 });
 
@@ -251,7 +263,7 @@ const readingListEl = document.getElementById("reading-list");
 const readingEmptyEl = document.getElementById("reading-empty");
 
 async function renderReadingQueue() {
-  const res = await chrome.runtime.sendMessage({ type: "readingQueue:list" });
+  const res = await sendMessageSafe({ type: "readingQueue:list" });
   const queue = (res && res.queue) || [];
   readingListEl.textContent = "";
   readingEmptyEl.hidden = queue.length > 0;
@@ -271,7 +283,7 @@ async function renderReadingQueue() {
     rm.textContent = "\u00d7";
     rm.setAttribute("aria-label", t("aria_remove_queue_item", item.title || item.url || t("untitled")));
     rm.addEventListener("click", async () => {
-      await chrome.runtime.sendMessage({ type: "readingQueue:remove", id: item.id });
+      await sendMessageSafe({ type: "readingQueue:remove", id: item.id });
       renderReadingQueue();
     });
     li.append(a, rm);
@@ -283,13 +295,13 @@ async function renderReadingQueue() {
 document.getElementById("action-read-later").addEventListener("click", async () => {
   const [activeTab] = await tabsQuery({ active: true, currentWindow: true });
   if (!activeTab) return;
-  await chrome.runtime.sendMessage({
+  await sendMessageSafe({
     type: "readingQueue:add",
     url: activeTab.url || activeTab.pendingUrl,
     title: activeTab.title
   });
   if (settings.readLaterCloseTab) {
-    chrome.tabs.remove(activeTab.id);
+    chrome.tabs.remove(activeTab.id, () => { void chrome.runtime.lastError; });
   }
   renderReadingQueue();
 });
@@ -299,6 +311,31 @@ async function init() {
   await initI18n();
   updateTabCount();
   renderReadingQueue();
+}
+
+// Refresh cached settings (snooze hours, read-later behaviour, language)
+// when they change elsewhere while the popup is open.
+let settingsRefreshTimer = null;
+if (chrome.storage && chrome.storage.onChanged) {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local") return;
+    const relevant = Object.keys(changes).some((key) =>
+      Object.prototype.hasOwnProperty.call(SETTINGS_DEFAULTS, key) &&
+      JSON.stringify(changes[key].newValue) !== JSON.stringify(settings[key])
+    );
+    if (!relevant) return;
+    if (settingsRefreshTimer) clearTimeout(settingsRefreshTimer);
+    settingsRefreshTimer = setTimeout(async () => {
+      settingsRefreshTimer = null;
+      const previousLanguage = settings.language;
+      settings = await loadSettings();
+      if (settings.language !== previousLanguage) {
+        await initI18n();
+        updateTabCount();
+        renderReadingQueue();
+      }
+    }, 250);
+  });
 }
 
 init();
