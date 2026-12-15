@@ -23,15 +23,30 @@ const pages = [
 
 const headerLinks = ["Dashboard", "Settings", "Features", "Analytics"];
 
+// Only these extensions are scanned for remote URLs (binary assets are skipped).
+const TEXT_EXTENSIONS = new Set([".js", ".html", ".css", ".json", ".md"]);
+
+// Files allowed to reference chrome.storage.sync. Sync is an opt-in feature
+// (featureSettingsSync, default off) and lives only in settings.js.
+const SYNC_ALLOWED = new Set(["settings.js"]);
+// Documentation and the registry text that describes the sync feature.
+const SYNC_IGNORED = new Set(["feature-registry.js", "scripts/verify-guards.js"]);
+
+// Files/dirs excluded from the external URL scan (docs, tests, shared helpers).
+const URL_IGNORED = ["docs", "tests.js", "shared.js", "icons", "AGENTS.md", "scripts/verify-guards.js"];
+
+// SVG namespace identifier is not a network request.
+const URL_ALLOWLIST = ["http://www.w3.org/2000/svg"];
+
+// Matches a URL with at least one host character, so bare "http://" or
+// "https://" string-prefix checks are not flagged.
+const URL_REGEX = /https?:\/\/[A-Za-z0-9.-]+/;
+
 let failed = false;
 
 function fail(message) {
   console.error(`FAIL: ${message}`);
   failed = true;
-}
-
-function warn(message) {
-  console.warn(`WARN: ${message}`);
 }
 
 function fileExists(relativePath) {
@@ -63,18 +78,33 @@ try {
   fail(`Failed to parse manifest.json: ${err.message}`);
 }
 
-// Enforce local storage only
-const syncMatches = scanForString("chrome.storage.sync", {
-  ignore: ["scripts/verify-guards.js"]
-});
-if (syncMatches.length) {
-  fail(`Found chrome.storage.sync usage: ${syncMatches.join(", ")}`);
+// chrome.storage.sync: only the opt-in settings sync in settings.js.
+const syncViolations = listFiles(ROOT)
+  .map((file) => path.relative(ROOT, file))
+  .filter((rel) => path.extname(rel) === ".js")
+  .filter((rel) => !SYNC_ALLOWED.has(rel) && !SYNC_IGNORED.has(rel))
+  .filter((rel) => fs.readFileSync(path.join(ROOT, rel), "utf8").includes("chrome.storage.sync"));
+if (syncViolations.length) {
+  fail(`chrome.storage.sync is only allowed in settings.js (opt-in sync): ${syncViolations.join(", ")}`);
 }
 
-// Enforce no external URLs (ignore docs and tests)
-const urlMatches = scanForRegex(/\bhttps?:\/\//g, {
-  ignore: ["docs", "tests.js", "shared.js", "icons", "AGENTS.md"]
-});
+// Enforce no remote URLs outside comments.
+const urlMatches = [];
+for (const file of listFiles(ROOT)) {
+  const rel = path.relative(ROOT, file);
+  if (isIgnored(rel, URL_IGNORED)) continue;
+  if (!TEXT_EXTENSIONS.has(path.extname(rel))) continue;
+  let code = fs.readFileSync(file, "utf8");
+  for (const allowed of URL_ALLOWLIST) {
+    code = code.split(allowed).join("");
+  }
+  if (path.extname(rel) === ".js" || path.extname(rel) === ".css") {
+    code = stripComments(code, path.extname(rel));
+  }
+  if (URL_REGEX.test(code)) {
+    urlMatches.push(rel);
+  }
+}
 if (urlMatches.length) {
   fail(`Found external URLs: ${urlMatches.join(", ")}`);
 }
@@ -99,8 +129,7 @@ for (const page of pages) {
       fail(`${page.file} missing header link/label: ${label}`);
     }
   }
-  const currentSpan = `<span class="header-link current" aria-current="page">${page.current}</span>`;
-  if (!html.includes(currentSpan)) {
+  if (!hasCurrentPageSpan(html, page.current)) {
     fail(`${page.file} must mark current page as non-clickable span for ${page.current}`);
   }
 }
@@ -119,32 +148,73 @@ try {
 }
 
 // Docs existence (non-fatal)
-if (!fileExists("docs/FEATURES.md")) warn("Missing docs/FEATURES.md (run scripts/generate-docs.js)");
-if (!fileExists("docs/SETTINGS.md")) warn("Missing docs/SETTINGS.md (run scripts/generate-docs.js)");
+if (!fileExists("docs/FEATURES.md")) console.warn("WARN: Missing docs/FEATURES.md (run scripts/generate-docs.js)");
+if (!fileExists("docs/SETTINGS.md")) console.warn("WARN: Missing docs/SETTINGS.md (run scripts/generate-docs.js)");
 
 if (failed) {
   process.exit(1);
 }
 
-console.log("All guard checks passed.");
+console.log("OK");
+process.exit(0);
 
-function scanForString(needle, options = {}) {
-  return scanForRegex(new RegExp(escapeRegExp(needle), "g"), options);
-}
-
-function scanForRegex(regex, options = {}) {
-  const ignore = new Set(options.ignore || []);
-  const matches = [];
-  const files = listFiles(ROOT);
-  for (const file of files) {
-    const rel = path.relative(ROOT, file);
-    if (ignoreMatch(rel, ignore)) continue;
-    const data = fs.readFileSync(file, "utf8");
-    if (regex.test(data)) {
-      matches.push(rel);
+// A current-page marker is a <span> whose attributes include a class list
+// containing both "header-link" and "current", plus aria-current="page". Other
+// attributes and their order are ignored. The span text must be the page name.
+function hasCurrentPageSpan(html, label) {
+  const spanRegex = /<span\b([^>]*)>([^<]*)<\/span>/g;
+  let match;
+  while ((match = spanRegex.exec(html)) !== null) {
+    const attrs = match[1];
+    const classMatch = attrs.match(/\bclass\s*=\s*["']([^"']*)["']/);
+    const classes = classMatch ? classMatch[1].split(/\s+/) : [];
+    const hasAria = /\baria-current\s*=\s*["']page["']/.test(attrs);
+    if (classes.includes("header-link") && classes.includes("current") && hasAria && match[2].trim() === label) {
+      return true;
     }
   }
-  return matches;
+  return false;
+}
+
+// Removes // and /* */ comments while leaving string and template literals intact,
+// so that "https://host" inside a string is still detected.
+function stripComments(source) {
+  let out = "";
+  let i = 0;
+  let quote = null;
+  while (i < source.length) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (quote) {
+      out += ch;
+      if (ch === "\\" && i + 1 < source.length) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < source.length && source[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      const end = source.indexOf("*/", i + 2);
+      i = end === -1 ? source.length : end + 2;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
 }
 
 function listFiles(dir) {
@@ -162,14 +232,10 @@ function listFiles(dir) {
   return results;
 }
 
-function ignoreMatch(rel, ignore) {
+function isIgnored(rel, ignore) {
   for (const item of ignore) {
     if (rel === item) return true;
     if (rel.startsWith(`${item}${path.sep}`)) return true;
   }
   return false;
-}
-
-function escapeRegExp(str) {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
