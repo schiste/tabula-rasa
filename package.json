@@ -1,0 +1,19 @@
+{
+  "name": "tabula-rasa",
+  "private": true,
+  "description": "Tabula Rasa Chrome extension - dev tooling only (no runtime dependencies)",
+  "scripts": {
+    "test": "node --test \"test/**/*.test.js\"",
+    "lint": "eslint .",
+    "check:i18n": "node scripts/check-i18n.js",
+    "check:guards": "node scripts/verify-guards.js",
+    "check:docs": "node scripts/generate-docs.js && git diff --exit-code docs/",
+    "check": "npm run check:i18n && npm run check:guards && npm run check:docs && npm run lint && npm test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/chrome": "^0.3.10",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0"
+  }
+}
