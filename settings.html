@@ -302,6 +302,13 @@
         <h2 data-i18n="settings_data">Data</h2>
         <div class="panel-body">
           <div class="panel-row">
+            <label class="field toggle">
+              <input id="export-include-history" type="checkbox" aria-describedby="export-include-history-help" />
+              <span data-i18n="label_export_include_history">Include history and activity log</span>
+            </label>
+            <p id="export-include-history-help" class="help-text" data-i18n="help_export_include_history">Closed-tab history, activity log and analytics. Off by default: these may reveal sites you visited.</p>
+          </div>
+          <div class="panel-row">
             <button id="export-data" data-ui="export-data" data-i18n-tooltip="tooltip_export" data-tooltip="Download all settings and data as a JSON file" data-i18n="btn_export">Export data</button>
             <label class="field" data-ui="import-data-field">
               <span data-i18n="label_import_data">Import data</span>
@@ -342,9 +349,10 @@
               <span data-i18n="label_ai_session_summary">Session summaries</span>
             </label>
             <label class="field toggle">
-              <input id="ai-tab-summaries" type="checkbox" />
+              <input id="ai-tab-summaries" type="checkbox" aria-describedby="ai-tab-summaries-help" />
               <span data-i18n="label_ai_tab_summaries">Tab content summaries</span>
             </label>
+            <p id="ai-tab-summaries-help" class="help-text" data-i18n="help_ai_tab_summaries">Asks for site access permission so page text can be summarized on your device.</p>
             <label class="field toggle">
               <input id="ai-clustering" type="checkbox" />
               <span data-i18n="label_ai_clustering">AI tab clustering</span>
@@ -413,17 +421,25 @@
           <h3 class="panel-section-title" data-i18n="settings_sub_backup">Settings backup</h3>
           <div class="panel-row">
             <button id="settings-export" class="btn-primary" data-i18n="btn_settings_export" data-tooltip="Copy a JSON snapshot of every Tabula Rasa setting to the clipboard" data-tooltip-pos="bottom">Export settings (clipboard)</button>
-            <button id="settings-import" class="btn-secondary" data-i18n="btn_settings_import" data-tooltip="Paste a previously exported snapshot to restore settings" data-tooltip-pos="bottom">Import settings…</button>
+            <button id="settings-import" class="btn-secondary" data-i18n="btn_settings_import" data-tooltip="Import a previously exported snapshot from the clipboard" data-tooltip-pos="bottom">Import settings…</button>
             <span id="settings-backup-status" class="status-message" role="status" aria-live="polite" hidden></span>
+          </div>
+          <div class="panel-row">
+            <label class="field toggle">
+              <input id="settings-sync-enabled" type="checkbox" aria-describedby="settings-sync-help" />
+              <span data-i18n="label_settings_sync">Sync preferences across devices</span>
+            </label>
+            <p id="settings-sync-help" class="help-text" data-i18n="help_settings_sync">Off by default. Syncs toggles and tuning through your Google account. Domain budgets and domain weights are never synced.</p>
           </div>
 
           <hr class="panel-divider" />
           <h3 class="panel-section-title" data-i18n="settings_sub_preload">Predictive Preload</h3>
           <div class="panel-row">
             <label class="field toggle">
-              <input id="predictive-preload-enabled" type="checkbox" data-i18n-tooltip="tooltip_predictive_preload" data-tooltip="Pre-render pages you visit regularly at this time of day" data-tooltip-pos="bottom" />
+              <input id="predictive-preload-enabled" type="checkbox" aria-describedby="predictive-preload-help" data-i18n-tooltip="tooltip_predictive_preload" data-tooltip="Pre-render pages you visit regularly at this time of day" data-tooltip-pos="bottom" />
               <span data-i18n="label_predictive_preload">Pre-render predicted pages</span>
             </label>
+            <p id="predictive-preload-help" class="help-text" data-i18n="help_predictive_preload">Asks for site access permission. Only pages on the same site as the current tab are preloaded.</p>
             <label class="field">
               <span data-i18n="label_preload_min_confidence">Min visits to trigger</span>
               <input id="preload-min-confidence" type="number" min="2" max="20" step="1" value="5" />
@@ -445,6 +461,8 @@
         </div>
       </section>
     </main>
+
+    <div id="page-status" class="status-message page-status" role="status" aria-live="polite" hidden></div>
 
     <script src="settings.js"></script>
     <script src="i18n.js"></script>

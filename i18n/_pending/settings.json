@@ -1,0 +1,38 @@
+{
+  "en": {
+    "label_export_include_history": "Include history and activity log",
+    "help_export_include_history": "Closed-tab history, activity log and analytics. Off by default: these may reveal sites you visited.",
+    "label_settings_sync": "Sync preferences across devices",
+    "help_settings_sync": "Off by default. Syncs toggles and tuning through your Google account. Domain budgets and domain weights are never synced.",
+    "help_predictive_preload": "Asks for site access permission. Only pages on the same site as the current tab are preloaded.",
+    "help_ai_tab_summaries": "Asks for site access permission so page text can be summarized on your device.",
+    "permission_denied": "Permission denied. The feature stays off.",
+    "import_too_large": "Import rejected: file is larger than 5 MB.",
+    "import_invalid_json": "Import failed: not valid JSON.",
+    "import_nothing_valid": "Nothing valid to import ($1 items dropped).",
+    "import_failed": "Import failed: $1",
+    "import_done": "Imported $1 keys. $2 items dropped as invalid.",
+    "backup_copied": "Copied $1 keys to the clipboard.",
+    "backup_clipboard_write_failed": "Clipboard write failed: $1",
+    "backup_clipboard_read_failed": "Could not read the clipboard. Allow clipboard access and try again.",
+    "backup_clipboard_empty": "The clipboard is empty. Copy an exported snapshot first."
+  },
+  "fr": {
+    "label_export_include_history": "Inclure l'historique et le journal d'activité",
+    "help_export_include_history": "Historique des onglets fermés, journal d'activité et statistiques. Désactivé par défaut : ces données peuvent révéler les sites visités.",
+    "label_settings_sync": "Synchroniser les préférences entre appareils",
+    "help_settings_sync": "Désactivé par défaut. Synchronise les options et réglages via votre compte Google. Les budgets et pondérations par domaine ne sont jamais synchronisés.",
+    "help_predictive_preload": "Demande une autorisation d'accès aux sites. Seules les pages du même site que l'onglet actuel sont préchargées.",
+    "help_ai_tab_summaries": "Demande une autorisation d'accès aux sites pour résumer le texte des pages sur votre appareil.",
+    "permission_denied": "Autorisation refusée. La fonctionnalité reste désactivée.",
+    "import_too_large": "Import refusé : le fichier dépasse 5 Mo.",
+    "import_invalid_json": "Échec de l'import : JSON invalide.",
+    "import_nothing_valid": "Rien de valide à importer ($1 éléments ignorés).",
+    "import_failed": "Échec de l'import : $1",
+    "import_done": "$1 clés importées. $2 éléments ignorés car invalides.",
+    "backup_copied": "$1 clés copiées dans le presse-papiers.",
+    "backup_clipboard_write_failed": "Échec de l'écriture dans le presse-papiers : $1",
+    "backup_clipboard_read_failed": "Impossible de lire le presse-papiers. Autorisez l'accès et réessayez.",
+    "backup_clipboard_empty": "Le presse-papiers est vide. Copiez d'abord un export."
+  }
+}
