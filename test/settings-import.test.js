@@ -64,3 +64,50 @@ test("input is not mutated", () => {
   sanitizeImportSnapshot(input);
   assert.equal(JSON.stringify(input), before);
 });
+
+// --- Regression tests for the import-sanitizer security review ---
+
+test("container's own URL field is checked, not just its children", () => {
+  const sessions = [{ id: "s", url: "javascript:alert(1)", tabs: [{ url: "https://a.com" }] }];
+  const { snapshot } = sanitizeImportSnapshot({ tabOrganizerSessions: sessions });
+  assert.equal(snapshot.tabOrganizerSessions.length, 0);
+});
+
+test("container with an empty child array still has its own fields checked", () => {
+  const snoozes = [{ id: "z", url: "data:text/html,<h1>x</h1>", tabs: [] }];
+  const { snapshot } = sanitizeImportSnapshot({ tabulaSnoozes: snoozes });
+  assert.equal(snapshot.tabulaSnoozes.length, 0);
+});
+
+test("custom protocol handlers are rejected (allowlist, not denylist)", () => {
+  for (const url of ["ms-msdt:/id PCWDiagnostic", "steam://run/1", "intent://x#Intent;end", "vbscript:x", "blob:https://a.com/1"]) {
+    const { snapshot } = sanitizeImportSnapshot({ tabulaReadingQueue: [{ id: "r", url }] });
+    assert.equal(snapshot.tabulaReadingQueue.length, 0, url);
+  }
+});
+
+test("scheme obfuscation with control characters is rejected", () => {
+  const { snapshot } = sanitizeImportSnapshot({ tabulaReadingQueue: [{ id: "r", url: "java\tscript:alert(1)" }] });
+  assert.equal(snapshot.tabulaReadingQueue.length, 0);
+});
+
+test("window profiles: dangerous tabs nested in windows[].tabs are pruned", () => {
+  const profiles = [{ id: "p", windows: [{ tabs: [{ url: "file:///etc/passwd" }, { url: "https://ok.com" }] }] }];
+  const { snapshot, rejected } = sanitizeImportSnapshot({ tabulaWindowProfiles: profiles });
+  assert.deepEqual(snapshot.tabulaWindowProfiles[0].windows[0].tabs.map((t) => t.url), ["https://ok.com"]);
+  assert.equal(rejected.entries, 1);
+});
+
+test("non-navigational *Url fields are stripped, not trusted", () => {
+  const sessions = [{ id: "s", tabs: [{ url: "https://a.com", favIconUrl: "javascript:alert(1)" }] }];
+  const { snapshot } = sanitizeImportSnapshot({ tabOrganizerSessions: sessions });
+  assert.equal(snapshot.tabOrganizerSessions[0].tabs[0].url, "https://a.com");
+  assert.equal("favIconUrl" in snapshot.tabOrganizerSessions[0].tabs[0], false);
+});
+
+test("excessive nesting fails closed", () => {
+  let deep = { url: "javascript:alert(1)" };
+  for (let i = 0; i < 20; i++) deep = { child: deep };
+  const { snapshot } = sanitizeImportSnapshot({ tabOrganizerSessions: [{ id: "s", tabs: [{ url: "https://a.com" }], meta: deep }] });
+  assert.equal(snapshot.tabOrganizerSessions.length, 0);
+});

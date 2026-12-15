@@ -1063,6 +1063,9 @@ async function getReadingQueue() {
 
 async function addToReadingQueue(url, title) {
   if (!settingsCache.featureReadingQueue) return null;
+  // Only web pages: context-menu links are page-controlled, and queued items are
+  // opened later with tabs.create (javascript:/data:/file:/custom protocols must never get in).
+  if (!isWebUrl(url)) return null;
   const item = { id: String(Date.now()), url, title: title || url, addedAt: Date.now() };
   await updateStorageKey(READING_QUEUE_KEY, (cur) => {
     const queue = Array.isArray(cur) ? cur : [];
@@ -2922,7 +2925,7 @@ function handleMessage(message, _sender, sendResponse) {
 
   /* ── Reading Queue messages ── */
   if (message.type === "readingQueue:add") {
-    addToReadingQueue(message.url, message.title).then((item) => sendResponse({ ok: true, item }));
+    addToReadingQueue(message.url, message.title).then((item) => sendResponse({ ok: !!item, item }), (err) => sendResponse({ ok: false, error: String(err) }));
     return true;
   }
   if (message.type === "readingQueue:remove") {

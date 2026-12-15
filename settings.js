@@ -388,23 +388,10 @@ const SETTINGS_INTERNAL_KEYS = new Set([
   "tabulaDependencyGraph", "tabulaPreloadPatterns", "tabulaHibernateLog",
   "tabulaSplitPairHistory", "tabulaVisitPatterns", "tabulaLegacySyncPurged"
 ]);
-const SETTINGS_URL_CHECKED_KEYS = new Set([
-  "tabOrganizerSessions", "tabulaSnoozes", "tabulaReadingQueue", "tabulaWorkspaces", "tabulaClosedHistory"
-]);
 
 function getExportKeys(includeHistory) {
   const keys = Object.keys(SETTINGS_DEFAULTS).concat(SETTINGS_CURATED_DATA_KEYS);
   return includeHistory ? keys.concat(SETTINGS_HISTORY_DATA_KEYS) : keys;
-}
-
-function isHttpUrl(value) {
-  if (typeof value !== "string") return false;
-  try {
-    const u = new URL(value);
-    return u.protocol === "http:" || u.protocol === "https:";
-  } catch (_) {
-    return false;
-  }
 }
 
 function settingValueMatchesType(key, value) {
@@ -418,44 +405,62 @@ function settingValueMatchesType(key, value) {
   return typeof value === typeof def;
 }
 
+// Fields that hold a URL the extension may later open (tabs.create, etc.).
 const SETTINGS_URL_FIELDS = new Set(["url", "href", "pendingUrl", "pageUrl"]);
-const SETTINGS_DANGEROUS_SCHEMES = new Set(["javascript:", "data:", "file:", "vbscript:", "blob:"]);
+// Array fields whose elements are bare URL strings.
+const SETTINGS_URL_LIST_FIELDS = new Set(["urls"]);
+// Allowlist (fail-safe): anything else — javascript:, data:, file:, blob:, and
+// custom protocol handlers (ms-msdt:, steam:, intent: ...) that tabs.create
+// would hand to an external app — is rejected.
+const SETTINGS_ALLOWED_URL_SCHEMES = new Set(["http:", "https:", "about:", "chrome:", "chrome-extension:", "edge:"]);
+// Imported data never legitimately nests deeper than this; deeper = reject.
+const SETTINGS_MAX_IMPORT_DEPTH = 8;
 
-function isDangerousUrl(value) {
-  if (typeof value !== "string" || value === "") return false;
-  // Strip control chars/whitespace browsers ignore inside schemes.
+function isAllowedImportUrl(value) {
+  if (value === "" || value === null || value === undefined) return true;
+  if (typeof value !== "string") return false;
+  // Browsers ignore control chars/whitespace inside schemes; strip before parsing.
   const compact = Array.from(value).filter((ch) => ch.charCodeAt(0) > 32).join("");
+  // Scheme per RFC 3986; no URL() dependency so this also runs in vm/worker contexts.
   const m = /^([a-z][a-z0-9+.-]*:)/i.exec(compact);
-  return !!m && SETTINGS_DANGEROUS_SCHEMES.has(m[1].toLowerCase());
+  return !!m && SETTINGS_ALLOWED_URL_SCHEMES.has(m[1].toLowerCase());
 }
 
-// True when no url/href/pendingUrl/pageUrl field nested inside `node` uses a
-// dangerous scheme (javascript:, data:, file:, vbscript:, blob:). Other
-// schemes (chrome:, about:, ...) are legitimate saved tabs.
-function entryUrlsAreSafe(node, depth) {
-  if (depth > 6 || node === null || typeof node !== "object") return true;
-  if (Array.isArray(node)) return node.every((n) => entryUrlsAreSafe(n, depth + 1));
-  for (const [k, v] of Object.entries(node)) {
-    if (SETTINGS_URL_FIELDS.has(k)) {
-      if (isDangerousUrl(v)) return false;
-    } else if (v !== null && typeof v === "object" && !entryUrlsAreSafe(v, depth + 1)) {
-      return false;
+/**
+ * Sanitize one imported node in place (it is always a clone). Returns false
+ * when the node must be dropped. Rules, applied at every depth:
+ * - a disallowed value in a URL field (url/href/...) drops the node itself;
+ * - a disallowed value in any other *Url/*URL field (e.g. favIconUrl) only
+ *   removes that field;
+ * - array children that fail are pruned (counted in rejected.entries), and a
+ *   non-empty array pruned to empty drops the parent (e.g. a session whose
+ *   every tab was rejected);
+ * - nesting deeper than SETTINGS_MAX_IMPORT_DEPTH drops the node (fail closed).
+ */
+function sanitizeImportNode(node, depth, rejected) {
+  if (node === null || typeof node !== "object") return true;
+  if (depth > SETTINGS_MAX_IMPORT_DEPTH) return false;
+  if (Array.isArray(node)) return true; // arrays are handled by their parent key
+  for (const key of Object.keys(node)) {
+    const value = node[key];
+    if (SETTINGS_URL_FIELDS.has(key)) {
+      if (!isAllowedImportUrl(value)) return false;
+    } else if (/(Url|URL)$/.test(key)) {
+      if (!isAllowedImportUrl(value)) delete node[key];
+    } else if (Array.isArray(value)) {
+      const isUrlList = SETTINGS_URL_LIST_FIELDS.has(key);
+      const kept = value.filter((child) => {
+        if (typeof child === "string") return !isUrlList || isAllowedImportUrl(child);
+        if (Array.isArray(child)) return depth + 1 <= SETTINGS_MAX_IMPORT_DEPTH && child.every((c) => typeof c !== "object" || c === null);
+        return sanitizeImportNode(child, depth + 1, rejected);
+      });
+      rejected.entries += value.length - kept.length;
+      if (value.length > 0 && kept.length === 0) return false;
+      node[key] = kept;
+    } else if (value !== null && typeof value === "object") {
+      if (!sanitizeImportNode(value, depth + 1, rejected)) return false;
     }
   }
-  return true;
-}
-
-// Containers (session/snooze/workspace) hold child tabs under `tabs` or
-// `urls`; only offending children are dropped. Returns false if nothing is left.
-function sanitizeEntry(entry, rejected) {
-  if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return false;
-  const childKey = Array.isArray(entry.tabs) ? "tabs" : (Array.isArray(entry.urls) ? "urls" : null);
-  if (!childKey) return entryUrlsAreSafe(entry, 0);
-  const children = entry[childKey];
-  const kept = children.filter((c) => (typeof c === "string" ? !isDangerousUrl(c) : entryUrlsAreSafe(c, 0)));
-  rejected.entries += children.length - kept.length;
-  if (kept.length === 0 && children.length > 0) return false;
-  entry[childKey] = kept;
   return true;
 }
 
@@ -491,15 +496,20 @@ function sanitizeImportSnapshot(obj) {
       if (!okType) { rejected.keys.push(key); continue; }
       const copy = cloneJson(value);
       if (copy === undefined) { rejected.keys.push(key); continue; }
-      if (isArr && SETTINGS_URL_CHECKED_KEYS.has(key)) {
+      if (isArr) {
+        // Every array data key is URL-checked (sessions, snoozes, workspaces,
+        // window profiles with windows[].tabs, history ...), at any depth.
         const kept = [];
         for (const entry of copy) {
-          if (sanitizeEntry(entry, rejected)) kept.push(entry);
+          if (entry !== null && typeof entry === "object" && !Array.isArray(entry)
+              && sanitizeImportNode(entry, 0, rejected)) kept.push(entry);
           else rejected.entries += 1;
         }
         snapshot[key] = kept;
-      } else {
+      } else if (sanitizeImportNode(copy, 0, rejected)) {
         snapshot[key] = copy;
+      } else {
+        rejected.keys.push(key);
       }
     } else {
       rejected.keys.push(key);
