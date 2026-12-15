@@ -56,6 +56,8 @@ const SETTINGS_DEFAULTS = {
   featureWindowProfiles: false,
   featurePredictivePreload: false,
   featureAiClustering: false,
+  // Opt-in cross-device sync of non-identifying preferences via chrome.storage.sync.
+  featureSettingsSync: false,
 
   /* ── AI master toggle ── */
   aiEnabled: false,
@@ -106,8 +108,6 @@ const SETTINGS_DEFAULTS = {
   /* ── Feature-specific settings ── */
   domainBudgets: {},
   domainBudgetDefault: 0,
-  pinnedGuardianEnabled: false,
-  activeWorkspace: "",
 
   /* ── Appearance ── */
   theme: "system",
@@ -185,6 +185,9 @@ function loadSettings() {
  *     feature toggles, language); excludes per-device state
  *   - User-tuned, not recorded: configuration the user changed deliberately,
  *     not telemetry/history/log data which would balloon the sync quota
+ * Domain-identifying maps (`domainBudgets`, `hibernateDomainWeights`) hold
+ * user-entered hostnames and are deliberately NOT synced. Sync is opt-in via
+ * `featureSettingsSync` (default off).
  * `language` is intentionally synced too — switching browsers shouldn't
  * change UI language. Anything not in this list stays local-only.
  */
@@ -202,10 +205,10 @@ const SYNCABLE_SETTING_KEYS = new Set([
   "hibernateMemoryThresholdHigh", "hibernateMemoryThresholdCritical",
   "hibernateMinAgeMinutes", "hibernateAgeWeight",
   "hibernatePerWindowStratify", "hibernateAdaptivePercent",
-  "hibernateDomainWeights", "hibernateNotifyOnCycle",
+  "hibernateNotifyOnCycle",
   // Other small portable preferences
   "language", "theme", "viewMode", "groupByGroup", "groupByDomain",
-  "domainBudgetDefault", "domainBudgets",
+  "domainBudgetDefault",
   "preloadMinConfidence", "preloadMaxUrls",
   "duplicatesMatchMode"
 ]);
@@ -232,51 +235,206 @@ function saveSettings(partial) {
       return;
     }
     chrome.storage.local.set(partial, () => {
-      if (chrome.storage.sync) {
-        const syncPart = {};
+      if (!chrome.storage.sync) { resolve(); return; }
+      const hasToggle = Object.prototype.hasOwnProperty.call(partial, "featureSettingsSync");
+      const finish = (enabled) => {
+        if (hasToggle && !enabled) {
+          // User turned sync off: remove everything this extension wrote.
+          clearSyncedSettings().then(resolve);
+          return;
+        }
+        if (!enabled) { resolve(); return; }
+        let syncPart = {};
+        if (hasToggle) {
+          // Just enabled: seed sync with all current syncable local values.
+          chrome.storage.local.get(Array.from(SYNCABLE_SETTING_KEYS), (all) => {
+            syncPart = {};
+            for (const [k, v] of Object.entries(all || {})) {
+              if (isSyncableKey(k) && v !== undefined) syncPart[k] = v;
+            }
+            writeSyncPart(syncPart, resolve);
+          });
+          return;
+        }
         for (const [k, v] of Object.entries(partial)) {
           if (isSyncableKey(k)) syncPart[k] = v;
         }
-        if (Object.keys(syncPart).length === 0) { resolve(); return; }
-        chrome.storage.sync.set(syncPart, () => {
-          if (chrome.runtime.lastError) {
-            // Common: 8KB per-item or 100KB total quota exceeded for large
-            // domain-weight maps. Local already saved successfully; this
-            // only means cross-device sync won't propagate the change.
-            console.warn("[settings] sync mirror failed:", chrome.runtime.lastError.message);
-          }
-          resolve();
-        });
-      } else {
-        resolve();
-      }
+        writeSyncPart(syncPart, resolve);
+      };
+      if (hasToggle) finish(partial.featureSettingsSync === true);
+      else chrome.storage.local.get({ featureSettingsSync: false }, (d) => finish(d && d.featureSettingsSync === true));
+    });
+  });
+}
+
+function writeSyncPart(syncPart, done) {
+  if (Object.keys(syncPart).length === 0) { done(); return; }
+  chrome.storage.sync.set(syncPart, () => {
+    if (chrome.runtime.lastError) {
+      // Local already saved; only cross-device propagation failed (quota etc.).
+      console.warn("[settings] sync mirror failed:", chrome.runtime.lastError.message);
+    }
+    done();
+  });
+}
+
+function clearSyncedSettings() {
+  return new Promise((resolve) => {
+    if (!chrome.storage || !chrome.storage.sync) { resolve(); return; }
+    // Also remove the previously-synced domain maps written by older builds.
+    const keys = Array.from(SYNCABLE_SETTING_KEYS).concat(["domainBudgets", "hibernateDomainWeights"]);
+    chrome.storage.sync.remove(keys, () => {
+      if (chrome.runtime.lastError) console.warn("[settings] sync clear failed:", chrome.runtime.lastError.message);
+      resolve();
     });
   });
 }
 
 /**
- * Pull any sync-side changes into local. Called at startup and on
- * `chrome.storage.onChanged(sync)`. Last-write-wins by Chrome's own sync
- * resolution. Local is the read source of truth so this is a one-way
- * sync→local copy after each remote change.
+ * Pull sync-side changes into local. No-op unless the user opted in via
+ * `featureSettingsSync`. Values are type-checked against SETTINGS_DEFAULTS.
  */
 function pullSyncableSettingsToLocal() {
   return new Promise((resolve) => {
-    if (!chrome.storage || !chrome.storage.sync) { resolve(); return; }
-    const wanted = Array.from(SYNCABLE_SETTING_KEYS);
-    chrome.storage.sync.get(wanted, (data) => {
-      if (chrome.runtime.lastError) { resolve(); return; }
-      const present = {};
-      for (const [k, v] of Object.entries(data || {})) {
-        if (v !== undefined) present[k] = v;
-      }
-      if (Object.keys(present).length === 0) { resolve(); return; }
-      chrome.storage.local.set(present, () => resolve());
+    if (!chrome.storage || !chrome.storage.sync || !chrome.storage.local) { resolve(); return; }
+    chrome.storage.local.get({ featureSettingsSync: false }, (cfg) => {
+      if (!cfg || cfg.featureSettingsSync !== true) { resolve(); return; }
+      const wanted = Array.from(SYNCABLE_SETTING_KEYS);
+      chrome.storage.sync.get(wanted, (data) => {
+        if (chrome.runtime.lastError) { resolve(); return; }
+        const present = {};
+        for (const [k, v] of Object.entries(data || {})) {
+          if (v === undefined || !isSyncableKey(k)) continue;
+          if (!settingValueMatchesType(k, v)) continue;
+          present[k] = v;
+        }
+        if (Object.keys(present).length === 0) { resolve(); return; }
+        chrome.storage.local.set(present, () => resolve());
+      });
     });
   });
 }
 
+/* ── Import/export validation ── */
+
+const SETTINGS_DATA_KEYS = {
+  // User-curated data: included in every export.
+  curated: {
+    sessions: "tabOrganizerSessions",
+    snoozes: "tabulaSnoozes",
+    readingQueue: "tabulaReadingQueue",
+    workspaces: "tabulaWorkspaces",
+    windowProfiles: "tabulaWindowProfiles",
+    tags: "tabulaTags",
+    notes: "tabulaNotes"
+  },
+  // History/telemetry: exported only when the user opts in.
+  history: {
+    closedHistory: "tabulaClosedHistory",
+    activityLog: "tabulaActivityLog",
+    analytics: "tabulaAnalytics",
+    analyticsHistory: "tabulaAnalyticsHistory"
+  }
+};
+const SETTINGS_CURATED_DATA_KEYS = Object.values(SETTINGS_DATA_KEYS.curated);
+const SETTINGS_HISTORY_DATA_KEYS = Object.values(SETTINGS_DATA_KEYS.history);
+const SETTINGS_ARRAY_DATA_KEYS = new Set([
+  "tabOrganizerSessions", "tabulaSnoozes", "tabulaReadingQueue", "tabulaWorkspaces",
+  "tabulaClosedHistory", "tabulaActivityLog", "tabulaAnalyticsHistory"
+]);
+const SETTINGS_URL_CHECKED_KEYS = new Set([
+  "tabOrganizerSessions", "tabulaSnoozes", "tabulaReadingQueue", "tabulaWorkspaces", "tabulaClosedHistory"
+]);
+
+function getExportKeys(includeHistory) {
+  const keys = Object.keys(SETTINGS_DEFAULTS).concat(SETTINGS_CURATED_DATA_KEYS);
+  return includeHistory ? keys.concat(SETTINGS_HISTORY_DATA_KEYS) : keys;
+}
+
+function isHttpUrl(value) {
+  if (typeof value !== "string") return false;
+  try {
+    const u = new URL(value);
+    return u.protocol === "http:" || u.protocol === "https:";
+  } catch (_) {
+    return false;
+  }
+}
+
+function settingValueMatchesType(key, value) {
+  if (!Object.prototype.hasOwnProperty.call(SETTINGS_DEFAULTS, key)) return false;
+  const def = SETTINGS_DEFAULTS[key];
+  if (Array.isArray(def)) return Array.isArray(value);
+  if (def !== null && typeof def === "object") {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+  }
+  if (typeof def === "number") return typeof value === "number" && Number.isFinite(value);
+  return typeof value === typeof def;
+}
+
+// True when every URL-like field (name is url/href or ends in Url/URL) nested
+// inside `node` is an http(s) URL. Empty/absent URLs are allowed.
+function entryUrlsAreSafe(node, depth) {
+  if (depth > 6 || node === null || typeof node !== "object") return true;
+  if (Array.isArray(node)) return node.every((n) => entryUrlsAreSafe(n, depth + 1));
+  for (const [k, v] of Object.entries(node)) {
+    if (/^(url|href|pageUrl|pendingUrl)$/i.test(k) || /(Url|URL)$/.test(k)) {
+      if (typeof v === "string" && v !== "" && !isHttpUrl(v)) return false;
+    } else if (v !== null && typeof v === "object" && !entryUrlsAreSafe(v, depth + 1)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function cloneJson(value) {
+  try { return JSON.parse(JSON.stringify(value)); } catch (_) { return undefined; }
+}
+
+/**
+ * Validate an import snapshot. Does not mutate input. Returns
+ * `{ snapshot, rejected }` where `rejected` is
+ * `{ keys: string[], entries: number }` (dropped keys / dropped array entries).
+ */
+function sanitizeImportSnapshot(obj) {
+  const snapshot = {};
+  const rejected = { keys: [], entries: 0 };
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    return { snapshot, rejected };
+  }
+  const dataKeys = new Set(getExportKeys(true).filter((k) => !Object.prototype.hasOwnProperty.call(SETTINGS_DEFAULTS, k)));
+  for (const key of Object.keys(obj)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") { rejected.keys.push(key); continue; }
+    const value = obj[key];
+    if (Object.prototype.hasOwnProperty.call(SETTINGS_DEFAULTS, key)) {
+      if (!settingValueMatchesType(key, value)) { rejected.keys.push(key); continue; }
+      const copy = cloneJson(value);
+      if (copy === undefined) { rejected.keys.push(key); continue; }
+      snapshot[key] = copy;
+    } else if (dataKeys.has(key)) {
+      const isArr = SETTINGS_ARRAY_DATA_KEYS.has(key);
+      const okType = isArr ? Array.isArray(value)
+        : (value !== null && typeof value === "object" && !Array.isArray(value));
+      if (!okType) { rejected.keys.push(key); continue; }
+      const copy = cloneJson(value);
+      if (copy === undefined) { rejected.keys.push(key); continue; }
+      if (isArr && SETTINGS_URL_CHECKED_KEYS.has(key)) {
+        const kept = copy.filter((entry) => entry !== null && typeof entry === "object" && entryUrlsAreSafe(entry, 0));
+        rejected.entries += copy.length - kept.length;
+        snapshot[key] = kept;
+      } else {
+        snapshot[key] = copy;
+      }
+    } else {
+      rejected.keys.push(key);
+    }
+  }
+  return { snapshot, rejected };
+}
+
 if (typeof window !== "undefined") {
+  window.sanitizeImportSnapshot = sanitizeImportSnapshot;
+  window.getExportKeys = getExportKeys;
   window.SUPPORTED_LOCALES = SUPPORTED_LOCALES;
   window.normalizeLocale = normalizeLocale;
   window.resolveLocale = resolveLocale;
@@ -284,6 +442,8 @@ if (typeof window !== "undefined") {
 }
 
 if (typeof self !== "undefined") {
+  self.sanitizeImportSnapshot = sanitizeImportSnapshot;
+  self.getExportKeys = getExportKeys;
   self.SUPPORTED_LOCALES = SUPPORTED_LOCALES;
   self.normalizeLocale = normalizeLocale;
   self.resolveLocale = resolveLocale;

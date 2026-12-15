@@ -4,13 +4,8 @@ const STORAGE_KEYS = {
 const SNOOZE_KEY = "tabulaSnoozes";
 const ANALYTICS_KEY = "tabulaAnalytics";
 const ANALYTICS_HISTORY_KEY = "tabulaAnalyticsHistory";
-const EXPORT_KEYS = [
-  ...Object.keys(SETTINGS_DEFAULTS),
-  STORAGE_KEYS.sessions,
-  SNOOZE_KEY,
-  ANALYTICS_KEY,
-  ANALYTICS_HISTORY_KEY
-];
+// Canonical export/import key lists live in settings.js (getExportKeys).
+const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
 
 const sessionNameInput = document.getElementById("session-name");
 const saveSessionButton = document.getElementById("save-session");
@@ -849,8 +844,13 @@ async function renderAnalytics() {
   }
 }
 
+function shouldIncludeHistory() {
+  const box = document.getElementById("export-include-history");
+  return !!(box && box.checked);
+}
+
 async function exportData() {
-  const data = await chrome.storage.local.get(EXPORT_KEYS);
+  const data = await chrome.storage.local.get(getExportKeys(shouldIncludeHistory()));
   const payload = {
     exportedAt: new Date().toISOString(),
     data
@@ -864,24 +864,50 @@ async function exportData() {
   URL.revokeObjectURL(url);
 }
 
+function showPageStatus(text, kind = "info") {
+  const el = document.getElementById("page-status");
+  if (!el) return;
+  el.hidden = false;
+  el.textContent = text;
+  el.dataset.kind = kind;
+  clearTimeout(showPageStatus._timer);
+  showPageStatus._timer = setTimeout(() => { el.hidden = true; }, 6000);
+}
+
+function describeRejected(rejected) {
+  if (!rejected) return 0;
+  return (rejected.keys ? rejected.keys.length : 0) + (rejected.entries || 0);
+}
+
 async function importData() {
   const file = importInput.files && importInput.files[0];
   if (!file) return;
+  if (file.size > MAX_IMPORT_BYTES) {
+    showPageStatus(t("import_too_large"), "error");
+    return;
+  }
   const text = await file.text();
   let payload = null;
   try {
     payload = JSON.parse(text);
   } catch (error) {
     log("import:invalid-json", error);
+    showPageStatus(t("import_invalid_json"), "error");
     return;
   }
-  const data = payload && payload.data ? payload.data : null;
-  if (!data || typeof data !== "object") return;
-  const subset = {};
-  for (const key of EXPORT_KEYS) {
-    if (data[key] !== undefined) subset[key] = data[key];
+  const data = payload && payload.data && typeof payload.data === "object" ? payload.data : payload;
+  const { snapshot, rejected } = sanitizeImportSnapshot(data);
+  const dropped = describeRejected(rejected);
+  if (!Object.keys(snapshot).length) {
+    showPageStatus(t("import_nothing_valid", dropped), "error");
+    return;
   }
-  await chrome.storage.local.set(subset);
+  const res = await sendMessage({ type: "settings:import", snapshot });
+  if (!res || !res.ok) {
+    showPageStatus(t("import_failed", (res && res.error) || ""), "error");
+    return;
+  }
+  showPageStatus(t("import_done", Object.keys(snapshot).length, dropped), dropped ? "error" : "success");
   settings = await loadSettings();
   normalizeAutoGroupRules();
   applySettingsToUI();
@@ -1351,6 +1377,8 @@ function applyAiSettings() {
   if (hibernateDomainWeightsInput) hibernateDomainWeightsInput.value = stringifyDomainWeights(settings.hibernateDomainWeights);
   if (hibernateNotifyOnCycleToggle) hibernateNotifyOnCycleToggle.checked = !!settings.hibernateNotifyOnCycle;
   if (predictivePreloadToggle) predictivePreloadToggle.checked = settings.featurePredictivePreload;
+  const syncToggleEl = document.getElementById("settings-sync-enabled");
+  if (syncToggleEl) syncToggleEl.checked = settings.featureSettingsSync === true;
   if (preloadMinConfidenceInput) preloadMinConfidenceInput.value = String(settings.preloadMinConfidence);
   if (preloadMaxUrlsInput) preloadMaxUrlsInput.value = String(settings.preloadMaxUrls);
   if (splitViewToggle) splitViewToggle.checked = settings.featureSplitView;
@@ -1390,7 +1418,6 @@ if (aiEnabledToggle) aiEnabledToggle.addEventListener("change", () => { updateSe
 if (aiNamingToggle) aiNamingToggle.addEventListener("change", () => updateSetting("featureAiNaming", aiNamingToggle.checked));
 if (aiSearchToggle) aiSearchToggle.addEventListener("change", () => updateSetting("featureAiSearch", aiSearchToggle.checked));
 if (aiSessionSummaryToggle) aiSessionSummaryToggle.addEventListener("change", () => updateSetting("featureAiSessionSummary", aiSessionSummaryToggle.checked));
-if (aiTabSummariesToggle) aiTabSummariesToggle.addEventListener("change", () => updateSetting("featureTabSummaries", aiTabSummariesToggle.checked));
 if (aiLanguageDetectionToggle) aiLanguageDetectionToggle.addEventListener("change", () => updateSetting("featureLanguageDetection", aiLanguageDetectionToggle.checked));
 if (aiClusteringToggle) aiClusteringToggle.addEventListener("change", () => updateSetting("featureAiClustering", aiClusteringToggle.checked));
 if (smartHibernateToggle) smartHibernateToggle.addEventListener("change", () => updateSetting("featureSmartHibernate", smartHibernateToggle.checked));
@@ -1411,60 +1438,109 @@ if (hibernateDomainWeightsInput) hibernateDomainWeightsInput.addEventListener("c
 if (hibernateNotifyOnCycleToggle) hibernateNotifyOnCycleToggle.addEventListener("change", () => updateSetting("hibernateNotifyOnCycle", hibernateNotifyOnCycleToggle.checked));
 
 /**
- * Settings backup/restore. Export copies a full `chrome.storage.local`
- * dump (settings, snoozes, sessions, history, analytics, …) to the
- * clipboard as JSON. Import asks for a paste, validates it parses, then
- * round-trips through the background's `settings:import` handler so the
- * service worker re-reads its cache and re-schedules alarms.
+ * Settings backup/restore. Export copies settings + user-curated data to the
+ * clipboard as JSON (history/activity log only when the checkbox is on).
+ * Import reads the clipboard on click, validates it with
+ * `sanitizeImportSnapshot`, then round-trips through the background's
+ * `settings:import` handler so the service worker re-reads its cache.
  */
 function showBackupStatus(text, kind = "info") {
   if (!settingsBackupStatus) return;
   settingsBackupStatus.hidden = false;
   settingsBackupStatus.textContent = text;
   settingsBackupStatus.dataset.kind = kind;
-  setTimeout(() => { settingsBackupStatus.hidden = true; }, 4000);
+  clearTimeout(showBackupStatus._timer);
+  showBackupStatus._timer = setTimeout(() => { settingsBackupStatus.hidden = true; }, 6000);
 }
 
 if (settingsExportButton) {
   settingsExportButton.addEventListener("click", async () => {
     try {
-      const res = await sendMessage({ type: "settings:export" });
-      if (!res || !res.ok || !res.snapshot) {
-        showBackupStatus("Export failed.", "error");
-        return;
-      }
-      const json = JSON.stringify(res.snapshot, null, 2);
-      await navigator.clipboard.writeText(json);
-      const keyCount = Object.keys(res.snapshot).length;
-      showBackupStatus(`Copied ${keyCount} keys to clipboard.`, "success");
+      const snapshot = await chrome.storage.local.get(getExportKeys(shouldIncludeHistory()));
+      await navigator.clipboard.writeText(JSON.stringify(snapshot, null, 2));
+      showBackupStatus(t("backup_copied", Object.keys(snapshot).length), "success");
     } catch (err) {
-      showBackupStatus("Clipboard write failed: " + (err && err.message), "error");
+      showBackupStatus(t("backup_clipboard_write_failed", (err && err.message) || ""), "error");
     }
   });
 }
 
 if (settingsImportButton) {
   settingsImportButton.addEventListener("click", async () => {
-    const input = window.prompt("Paste exported settings JSON:");
-    if (!input) return;
+    let input = "";
+    try {
+      input = await navigator.clipboard.readText();
+    } catch (err) {
+      showBackupStatus(t("backup_clipboard_read_failed"), "error");
+      return;
+    }
+    if (!input || !input.trim()) {
+      showBackupStatus(t("backup_clipboard_empty"), "error");
+      return;
+    }
+    if (input.length > MAX_IMPORT_BYTES) {
+      showBackupStatus(t("import_too_large"), "error");
+      return;
+    }
     let parsed;
     try { parsed = JSON.parse(input); }
     catch (err) {
-      showBackupStatus("Not valid JSON: " + err.message, "error");
+      showBackupStatus(t("import_invalid_json"), "error");
       return;
     }
-    const res = await sendMessage({ type: "settings:import", snapshot: parsed });
+    const raw = parsed && parsed.data && typeof parsed.data === "object" && !Array.isArray(parsed.data) ? parsed.data : parsed;
+    const { snapshot, rejected } = sanitizeImportSnapshot(raw);
+    const dropped = describeRejected(rejected);
+    if (!Object.keys(snapshot).length) {
+      showBackupStatus(t("import_nothing_valid", dropped), "error");
+      return;
+    }
+    const res = await sendMessage({ type: "settings:import", snapshot });
     if (res && res.ok) {
-      showBackupStatus(`Imported ${res.keys} keys. Reloading settings…`, "success");
-      // Refresh the in-page state from the new storage.
+      showBackupStatus(t("import_done", Object.keys(snapshot).length, dropped), dropped ? "error" : "success");
       settings = await loadSettings();
       applySettingsToUI();
     } else {
-      showBackupStatus("Import failed: " + (res && res.error), "error");
+      showBackupStatus(t("import_failed", (res && res.error) || ""), "error");
     }
   });
 }
-if (predictivePreloadToggle) predictivePreloadToggle.addEventListener("change", () => updateSetting("featurePredictivePreload", predictivePreloadToggle.checked));
+
+/**
+ * Enabling a feature that needs host access must request the permission from
+ * the click handler (user gesture). If denied, revert the toggle.
+ */
+function bindPermissionToggle(toggle, key) {
+  if (!toggle) return;
+  toggle.addEventListener("change", () => {
+    if (!toggle.checked) { updateSetting(key, false); return; }
+    let request;
+    try {
+      request = chrome.permissions.request({ origins: ["<all_urls>"] });
+    } catch (err) {
+      request = Promise.resolve(false);
+    }
+    Promise.resolve(request).then((granted) => {
+      if (granted) {
+        updateSetting(key, true);
+      } else {
+        toggle.checked = false;
+        updateSetting(key, false);
+        showPageStatus(t("permission_denied"), "error");
+      }
+    }, () => {
+      toggle.checked = false;
+      updateSetting(key, false);
+      showPageStatus(t("permission_denied"), "error");
+    });
+  });
+}
+bindPermissionToggle(aiTabSummariesToggle, "featureTabSummaries");
+bindPermissionToggle(predictivePreloadToggle, "featurePredictivePreload");
+
+const settingsSyncToggle = document.getElementById("settings-sync-enabled");
+if (settingsSyncToggle) settingsSyncToggle.addEventListener("change", () => updateSetting("featureSettingsSync", settingsSyncToggle.checked));
+
 if (preloadMinConfidenceInput) preloadMinConfidenceInput.addEventListener("change", () => updateSetting("preloadMinConfidence", Number(preloadMinConfidenceInput.value) || 5));
 if (preloadMaxUrlsInput) preloadMaxUrlsInput.addEventListener("change", () => updateSetting("preloadMaxUrls", Number(preloadMaxUrlsInput.value) || 3));
 if (splitViewToggle) splitViewToggle.addEventListener("change", () => updateSetting("featureSplitView", splitViewToggle.checked));
