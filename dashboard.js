@@ -1769,6 +1769,26 @@ function renderSessions(sessions) {
   }
 }
 
+// Session writes go through the service worker (shared storage mutex).
+// Resolves to the updated sessions array, or null on failure.
+function sendSessionsMessage(message) {
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage(message, (res) => {
+        if (chrome.runtime.lastError || !res || !res.ok) {
+          log("sessions:write-error", chrome.runtime.lastError ? chrome.runtime.lastError.message : (res && res.error));
+          resolve(null);
+          return;
+        }
+        resolve(Array.isArray(res.sessions) ? res.sessions : []);
+      });
+    } catch (err) {
+      log("sessions:write-error", err);
+      resolve(null);
+    }
+  });
+}
+
 async function saveSession() {
   if (!sessionNameInput) return;
   const name = sessionNameInput.value.trim();
@@ -1804,9 +1824,8 @@ async function saveSession() {
     groups: groupsMeta
   };
 
-  const sessions = await getLocal(STORAGE_KEYS.sessions, []);
-  const nextSessions = [session, ...(Array.isArray(sessions) ? sessions : [])];
-  await setLocal(STORAGE_KEYS.sessions, nextSessions);
+  const nextSessions = await sendSessionsMessage({ type: "sessions:put", session });
+  if (!nextSessions) return;
   sessionNameInput.value = "";
   renderSessions(nextSessions);
   trackAnalytics("sessionsSaved", tabs.length);
@@ -1883,11 +1902,8 @@ async function restoreSession(session) {
 }
 
 async function deleteSession(sessionId) {
-  const sessions = await getLocal(STORAGE_KEYS.sessions, []);
-  const nextSessions = (Array.isArray(sessions) ? sessions : []).filter(
-    (session) => session.id !== sessionId
-  );
-  await setLocal(STORAGE_KEYS.sessions, nextSessions);
+  const nextSessions = await sendSessionsMessage({ type: "sessions:delete", id: sessionId });
+  if (!nextSessions) return;
   renderSessions(nextSessions);
 }
 
