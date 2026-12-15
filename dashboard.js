@@ -1966,39 +1966,50 @@ async function undoClose() {
     return;
   }
   const remaining = snapshot.slice();
-  const takeMatch = (url) => {
-    const idx = remaining.findIndex((item) => item.url === url);
-    if (idx === -1) return false;
-    remaining.splice(idx, 1);
-    return true;
+  // Index of the snapshot item a recently-closed tab corresponds to: URL
+  // match, same window when both sides know it, and closed within
+  // [closedAt-2s, closedAt+5s]. `lastModifiedSec` is in seconds (Chrome's
+  // sessions API); snapshot closedAt is in ms.
+  const findMatch = (pool, url, windowId, lastModifiedSec) => {
+    if (!url || !lastModifiedSec) return -1;
+    const lm = lastModifiedSec * 1000;
+    return pool.findIndex((item) => {
+      if (item.url !== url) return false;
+      if (typeof windowId === "number" && typeof item.windowId === "number" && item.windowId !== windowId) return false;
+      return lm >= item.closedAt - 2000 && lm <= item.closedAt + 5000;
+    });
   };
-  const earliest = Math.min(...snapshot.map((item) => item.closedAt)) - 2000;
   const restoredIds = [];
   const recent = (await chromeCall((cb) => chrome.sessions.getRecentlyClosed({}, cb))) || [];
   // getRecentlyClosed is newest first.
   for (const entry of recent) {
     if (!remaining.length) break;
-    if ((entry.lastModified || 0) * 1000 < earliest) continue;
     if (entry.tab) {
       const url = entry.tab.url || entry.tab.pendingUrl;
-      if (!entry.tab.sessionId || !takeMatchPeek(remaining, url)) continue;
-      takeMatch(url);
+      if (!entry.tab.sessionId) continue;
+      const idx = findMatch(remaining, url, entry.tab.windowId, entry.lastModified);
+      if (idx === -1) continue;
+      remaining.splice(idx, 1);
       const res = await chromeCall((cb) => chrome.sessions.restore(entry.tab.sessionId, cb));
-      if (res && res.tab && res.tab.id) restoredIds.push(res.tab.id);
+      if (res && res.tab && res.tab.id) { restoredIds.push(res.tab.id); suppressAutoRules([res.tab.id]); }
     } else if (entry.window && entry.window.sessionId && Array.isArray(entry.window.tabs) && entry.window.tabs.length) {
       // A whole window closed: restore it only if all of its tabs are ours.
       const pool = remaining.slice();
+      const matched = [];
       const allMine = entry.window.tabs.every((wt) => {
-        const idx = pool.findIndex((item) => item.url === (wt.url || wt.pendingUrl));
+        const idx = findMatch(pool, wt.url || wt.pendingUrl, wt.windowId, entry.lastModified);
         if (idx === -1) return false;
+        matched.push(pool[idx]);
         pool.splice(idx, 1);
         return true;
       });
       if (!allMine) continue;
-      entry.window.tabs.forEach((wt) => takeMatch(wt.url || wt.pendingUrl));
+      matched.forEach((item) => remaining.splice(remaining.indexOf(item), 1));
       const res = await chromeCall((cb) => chrome.sessions.restore(entry.window.sessionId, cb));
       if (res && res.window && Array.isArray(res.window.tabs)) {
-        res.window.tabs.forEach((rt) => { if (rt.id) restoredIds.push(rt.id); });
+        const ids = res.window.tabs.map((rt) => rt.id).filter(Boolean);
+        restoredIds.push(...ids);
+        suppressAutoRules(ids);
       }
     }
   }
@@ -2024,12 +2035,7 @@ async function undoClose() {
       }
     }
   }
-  suppressAutoRules(restoredIds);
   loadData();
-}
-
-function takeMatchPeek(list, url) {
-  return list.some((item) => item.url === url);
 }
 
 /** In-page confirmation (no native dialogs). Resolves true on confirm. */
@@ -2579,13 +2585,18 @@ async function detectLanguagesForTabs() {
     const result = await sendMessageAsync({ type: "language:detect", tabIds });
     if (result && result.results) tabLanguages = result.results;
     populateLangFilter();
+    if (langFilter && langFilter.value) render();
   } catch { /* ignore */ }
 }
 
 function populateLangFilter() {
   if (!langFilter || !langFilterField) return;
   const langs = new Set(Object.values(tabLanguages).map(r => r && r.lang).filter(Boolean));
-  if (langs.size < 2) { langFilterField.hidden = true; return; }
+  if (langs.size < 2) {
+    langFilterField.hidden = true;
+    if (langFilter.value) { langFilter.value = ""; render(); }
+    return;
+  }
   langFilterField.hidden = false;
   const current = langFilter.value;
   while (langFilter.options.length > 1) langFilter.remove(1);

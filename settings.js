@@ -246,13 +246,21 @@ function saveSettings(partial) {
         if (!enabled) { resolve(); return; }
         let syncPart = {};
         if (hasToggle) {
-          // Just enabled: seed sync with all current syncable local values.
-          chrome.storage.local.get(Array.from(SYNCABLE_SETTING_KEYS), (all) => {
-            syncPart = {};
-            for (const [k, v] of Object.entries(all || {})) {
-              if (isSyncableKey(k) && v !== undefined) syncPart[k] = v;
+          // Just enabled: if sync already holds values (another device set
+          // it up), pull them into local rather than overwriting them with
+          // this device's values. Seed from local only when sync is empty.
+          readSyncedPresent((present) => {
+            if (Object.keys(present).length > 0) {
+              chrome.storage.local.set(present, () => resolve());
+              return;
             }
-            writeSyncPart(syncPart, resolve);
+            chrome.storage.local.get(Array.from(SYNCABLE_SETTING_KEYS), (all) => {
+              syncPart = {};
+              for (const [k, v] of Object.entries(all || {})) {
+                if (isSyncableKey(k) && v !== undefined) syncPart[k] = v;
+              }
+              writeSyncPart(syncPart, resolve);
+            });
           });
           return;
         }
@@ -299,17 +307,48 @@ function pullSyncableSettingsToLocal() {
     if (!chrome.storage || !chrome.storage.sync || !chrome.storage.local) { resolve(); return; }
     chrome.storage.local.get({ featureSettingsSync: false }, (cfg) => {
       if (!cfg || cfg.featureSettingsSync !== true) { resolve(); return; }
-      const wanted = Array.from(SYNCABLE_SETTING_KEYS);
-      chrome.storage.sync.get(wanted, (data) => {
-        if (chrome.runtime.lastError) { resolve(); return; }
-        const present = {};
-        for (const [k, v] of Object.entries(data || {})) {
-          if (v === undefined || !isSyncableKey(k)) continue;
-          if (!settingValueMatchesType(k, v)) continue;
-          present[k] = v;
-        }
+      readSyncedPresent((present) => {
         if (Object.keys(present).length === 0) { resolve(); return; }
         chrome.storage.local.set(present, () => resolve());
+      });
+    });
+  });
+}
+
+/**
+ * Reads the syncable keys from chrome.storage.sync and passes the callback a
+ * type-checked `{ key: value }` map (empty on error / when sync holds nothing).
+ */
+function readSyncedPresent(cb) {
+  if (!chrome.storage || !chrome.storage.sync) { cb({}); return; }
+  chrome.storage.sync.get(Array.from(SYNCABLE_SETTING_KEYS), (data) => {
+    if (chrome.runtime.lastError) { cb({}); return; }
+    const present = {};
+    for (const [k, v] of Object.entries(data || {})) {
+      if (v === undefined || !isSyncableKey(k)) continue;
+      if (!settingValueMatchesType(k, v)) continue;
+      present[k] = v;
+    }
+    cb(present);
+  });
+}
+
+/**
+ * One-time removal of legacy domain maps that older builds wrote to sync.
+ * Guarded by a local flag; safe to call from the service worker or a page.
+ */
+function purgeLegacySyncKeys() {
+  return new Promise((resolve) => {
+    if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local || !chrome.storage.sync) { resolve(); return; }
+    chrome.storage.local.get({ tabulaLegacySyncPurged: false }, (d) => {
+      if (chrome.runtime.lastError || (d && d.tabulaLegacySyncPurged === true)) { resolve(); return; }
+      chrome.storage.sync.remove(["domainBudgets", "hibernateDomainWeights"], () => {
+        if (chrome.runtime.lastError) {
+          console.warn("[settings] legacy sync purge failed:", chrome.runtime.lastError.message);
+          resolve();
+          return;
+        }
+        chrome.storage.local.set({ tabulaLegacySyncPurged: true }, () => resolve());
       });
     });
   });
@@ -340,7 +379,14 @@ const SETTINGS_CURATED_DATA_KEYS = Object.values(SETTINGS_DATA_KEYS.curated);
 const SETTINGS_HISTORY_DATA_KEYS = Object.values(SETTINGS_DATA_KEYS.history);
 const SETTINGS_ARRAY_DATA_KEYS = new Set([
   "tabOrganizerSessions", "tabulaSnoozes", "tabulaReadingQueue", "tabulaWorkspaces",
-  "tabulaClosedHistory", "tabulaActivityLog", "tabulaAnalyticsHistory"
+  "tabulaWindowProfiles", "tabulaClosedHistory", "tabulaActivityLog", "tabulaAnalyticsHistory"
+]);
+// Internal caches/derived state present in whole-storage exports. They are
+// ignored on import without being reported as dropped.
+const SETTINGS_INTERNAL_KEYS = new Set([
+  "tabulaTabCache", "tabulaHeatmap", "tabulaAchievements", "tabulaAchievementsPending",
+  "tabulaDependencyGraph", "tabulaPreloadPatterns", "tabulaHibernateLog",
+  "tabulaSplitPairHistory", "tabulaVisitPatterns", "tabulaLegacySyncPurged"
 ]);
 const SETTINGS_URL_CHECKED_KEYS = new Set([
   "tabOrganizerSessions", "tabulaSnoozes", "tabulaReadingQueue", "tabulaWorkspaces", "tabulaClosedHistory"
@@ -372,18 +418,44 @@ function settingValueMatchesType(key, value) {
   return typeof value === typeof def;
 }
 
-// True when every URL-like field (name is url/href or ends in Url/URL) nested
-// inside `node` is an http(s) URL. Empty/absent URLs are allowed.
+const SETTINGS_URL_FIELDS = new Set(["url", "href", "pendingUrl", "pageUrl"]);
+const SETTINGS_DANGEROUS_SCHEMES = new Set(["javascript:", "data:", "file:", "vbscript:", "blob:"]);
+
+function isDangerousUrl(value) {
+  if (typeof value !== "string" || value === "") return false;
+  // Strip control chars/whitespace browsers ignore inside schemes.
+  const compact = Array.from(value).filter((ch) => ch.charCodeAt(0) > 32).join("");
+  const m = /^([a-z][a-z0-9+.-]*:)/i.exec(compact);
+  return !!m && SETTINGS_DANGEROUS_SCHEMES.has(m[1].toLowerCase());
+}
+
+// True when no url/href/pendingUrl/pageUrl field nested inside `node` uses a
+// dangerous scheme (javascript:, data:, file:, vbscript:, blob:). Other
+// schemes (chrome:, about:, ...) are legitimate saved tabs.
 function entryUrlsAreSafe(node, depth) {
   if (depth > 6 || node === null || typeof node !== "object") return true;
   if (Array.isArray(node)) return node.every((n) => entryUrlsAreSafe(n, depth + 1));
   for (const [k, v] of Object.entries(node)) {
-    if (/^(url|href|pageUrl|pendingUrl)$/i.test(k) || /(Url|URL)$/.test(k)) {
-      if (typeof v === "string" && v !== "" && !isHttpUrl(v)) return false;
+    if (SETTINGS_URL_FIELDS.has(k)) {
+      if (isDangerousUrl(v)) return false;
     } else if (v !== null && typeof v === "object" && !entryUrlsAreSafe(v, depth + 1)) {
       return false;
     }
   }
+  return true;
+}
+
+// Containers (session/snooze/workspace) hold child tabs under `tabs` or
+// `urls`; only offending children are dropped. Returns false if nothing is left.
+function sanitizeEntry(entry, rejected) {
+  if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return false;
+  const childKey = Array.isArray(entry.tabs) ? "tabs" : (Array.isArray(entry.urls) ? "urls" : null);
+  if (!childKey) return entryUrlsAreSafe(entry, 0);
+  const children = entry[childKey];
+  const kept = children.filter((c) => (typeof c === "string" ? !isDangerousUrl(c) : entryUrlsAreSafe(c, 0)));
+  rejected.entries += children.length - kept.length;
+  if (kept.length === 0 && children.length > 0) return false;
+  entry[childKey] = kept;
   return true;
 }
 
@@ -404,6 +476,7 @@ function sanitizeImportSnapshot(obj) {
   }
   const dataKeys = new Set(getExportKeys(true).filter((k) => !Object.prototype.hasOwnProperty.call(SETTINGS_DEFAULTS, k)));
   for (const key of Object.keys(obj)) {
+    if (SETTINGS_INTERNAL_KEYS.has(key)) continue;
     if (key === "__proto__" || key === "constructor" || key === "prototype") { rejected.keys.push(key); continue; }
     const value = obj[key];
     if (Object.prototype.hasOwnProperty.call(SETTINGS_DEFAULTS, key)) {
@@ -419,8 +492,11 @@ function sanitizeImportSnapshot(obj) {
       const copy = cloneJson(value);
       if (copy === undefined) { rejected.keys.push(key); continue; }
       if (isArr && SETTINGS_URL_CHECKED_KEYS.has(key)) {
-        const kept = copy.filter((entry) => entry !== null && typeof entry === "object" && entryUrlsAreSafe(entry, 0));
-        rejected.entries += copy.length - kept.length;
+        const kept = [];
+        for (const entry of copy) {
+          if (sanitizeEntry(entry, rejected)) kept.push(entry);
+          else rejected.entries += 1;
+        }
         snapshot[key] = kept;
       } else {
         snapshot[key] = copy;
@@ -435,6 +511,7 @@ function sanitizeImportSnapshot(obj) {
 if (typeof window !== "undefined") {
   window.sanitizeImportSnapshot = sanitizeImportSnapshot;
   window.getExportKeys = getExportKeys;
+  window.purgeLegacySyncKeys = purgeLegacySyncKeys;
   window.SUPPORTED_LOCALES = SUPPORTED_LOCALES;
   window.normalizeLocale = normalizeLocale;
   window.resolveLocale = resolveLocale;
@@ -444,6 +521,7 @@ if (typeof window !== "undefined") {
 if (typeof self !== "undefined") {
   self.sanitizeImportSnapshot = sanitizeImportSnapshot;
   self.getExportKeys = getExportKeys;
+  self.purgeLegacySyncKeys = purgeLegacySyncKeys;
   self.SUPPORTED_LOCALES = SUPPORTED_LOCALES;
   self.normalizeLocale = normalizeLocale;
   self.resolveLocale = resolveLocale;

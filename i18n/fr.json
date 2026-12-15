@@ -856,7 +856,7 @@
   "label_export_include_history": "Inclure l'historique et le journal d'activité",
   "help_export_include_history": "Historique des onglets fermés, journal d'activité et statistiques. Désactivé par défaut : ces données peuvent révéler les sites visités.",
   "label_settings_sync": "Synchroniser les préférences entre appareils",
-  "help_settings_sync": "Désactivé par défaut. Synchronise les options et réglages via votre compte Google. Les budgets et pondérations par domaine ne sont jamais synchronisés.",
+  "help_settings_sync": "Désactivé par défaut. Synchronise les options et réglages via votre compte Google. Les budgets et pondérations par domaine ne sont jamais synchronisés. La désactivation supprime la copie synchronisée de tous vos appareils.",
   "help_predictive_preload": "Demande une autorisation d'accès aux sites. Seules les pages du même site que l'onglet actuel sont préchargées.",
   "help_ai_tab_summaries": "Demande une autorisation d'accès aux sites pour résumer le texte des pages sur votre appareil.",
   "permission_denied": "Autorisation refusée. La fonctionnalité reste désactivée.",

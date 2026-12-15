@@ -907,7 +907,7 @@ async function importData() {
     showPageStatus(t("import_failed", (res && res.error) || ""), "error");
     return;
   }
-  showPageStatus(t("import_done", Object.keys(snapshot).length, dropped), dropped ? "error" : "success");
+  showPageStatus(t("import_done", Object.keys(snapshot).length, dropped), dropped ? "info" : "success");
   settings = await loadSettings();
   normalizeAutoGroupRules();
   applySettingsToUI();
@@ -1497,7 +1497,7 @@ if (settingsImportButton) {
     }
     const res = await sendMessage({ type: "settings:import", snapshot });
     if (res && res.ok) {
-      showBackupStatus(t("import_done", Object.keys(snapshot).length, dropped), dropped ? "error" : "success");
+      showBackupStatus(t("import_done", Object.keys(snapshot).length, dropped), dropped ? "info" : "success");
       settings = await loadSettings();
       applySettingsToUI();
     } else {
