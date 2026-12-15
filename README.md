@@ -47,6 +47,8 @@ The pre-commit hook checks i18n keys, regenerates docs, runs the guard checks,
 and runs tests when `node_modules` is present. Bypass it only for emergencies
 with `SKIP_TABULA_HOOKS=1`. See [AGENTS.md](AGENTS.md) for the full rules.
 
+Releasing to the Chrome Web Store: see [docs/RELEASING.md](docs/RELEASING.md).
+
 ## Project layout
 
 - `manifest.json`: extension manifest, CSP, and permissions.

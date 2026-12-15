@@ -34,7 +34,7 @@ const SYNC_IGNORED = new Set(["feature-registry.js", "scripts/verify-guards.js"]
 
 // Files/dirs excluded from the external URL scan (docs, tests, shared helpers).
 // Dev-only files (tests, npm metadata) never ship in the extension, so URL fixtures there are fine.
-const URL_IGNORED = ["docs", "test", "tests.js", "icons", "AGENTS.md", "README.md", "package.json", "package-lock.json", "scripts/verify-guards.js"];
+const URL_IGNORED = ["docs", "test", "tests.js", "icons", "AGENTS.md", "README.md", "package.json", "package-lock.json", "scripts/verify-guards.js", "scripts/cws-upload.js"];
 
 // SVG namespace identifier is not a network request.
 const URL_ALLOWLIST = ["http://www.w3.org/2000/svg"];
