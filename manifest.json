@@ -3,7 +3,7 @@
   "default_locale": "en",
   "name": "__MSG_appName__",
   "short_name": "Tabula Rasa",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "__MSG_appDescription__",
   "permissions": ["tabs", "tabGroups", "storage", "sessions", "alarms", "contextMenus", "webNavigation", "scripting", "system.memory", "idle", "notifications", "favicon"],
   "optional_host_permissions": ["<all_urls>"],
